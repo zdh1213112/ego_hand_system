@@ -1,4 +1,5 @@
 fit_method: legacy
+sync_mode: imu_gyro
 wilor_gate: wilor_v2
 gate_holdout_policy: none
 optical_holdout_camera: null

@@ -52,6 +52,14 @@ def merge(base, overrides, prefix=''):
     return result, changes
 
 
+def resolve_sync_mode(config, default="imu_gyro"):
+    nested = config.get("parameters", {})
+    mode = config.get("sync_mode", nested.get("sync_mode", default))
+    if mode not in ("imu_gyro", "imu_accel_optical") or nested.get("sync_mode", mode) != mode:
+        raise ValueError("Unknown or conflicting sync_mode")
+    return mode
+
+
 def provenance(repo, cfg, name, hands, weights, observation, seed, placement, single, deterministic_contour=None, physical_gate=False, prior_config=None):
     pipe=repo/'label_export/pipeline'
     default_path=pipe/'defaults.yaml'
@@ -79,6 +87,10 @@ def provenance(repo, cfg, name, hands, weights, observation, seed, placement, si
     for key, value in prior.items():
         if value != effective[key]:
             delta[f"parameters.{key}"] = {"signed": effective[key], "effective": value}
+    sync_mode = resolve_sync_mode({**(prior_config or {}), "parameters": overrides.get("parameters", {})}, params["sync_mode"])
+    if sync_mode != effective["sync_mode"]:
+        delta["parameters.sync_mode"] = {"signed":effective["sync_mode"], "effective":sync_mode}
+    params["sync_mode"] = sync_mode
     params.update(prior)
     changes.update(delta)
     effective.update(params)

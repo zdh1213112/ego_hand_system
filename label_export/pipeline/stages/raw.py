@@ -44,7 +44,10 @@ def run(no,cfg,out):
             if not link.exists():link.symlink_to(source.resolve(strict=True))
         call(EGO/'scripts/normalize_orbbec_ego4_session.py','--session',dest,'--output',normalized)
         imu,=ego.glob('part0001/*_imu_part0001.csv')
-        call(Path(__file__).with_name('synchronize.py'),'--ego-imu-csv',imu,'--nokov-csv',nokov/'nokov_rigid_bodies.csv','--rigid-body','orbbec_ego4','--nokov-time-field','device_timestamp_raw','--nokov-time-scale','0.001','--output-dir',sync,'--no-plot')
+        from label_export_settings import resolve_sync_mode
+        mode=resolve_sync_mode(cfg)
+        optical=['--sync-mode',mode,'--optical-dataset',normalized,'--seed-alignment',cfg['initial_alignment']] if mode=='imu_accel_optical' else []
+        call(Path(__file__).with_name('synchronize.py'),'--ego-imu-csv',imu,'--nokov-csv',nokov/'nokov_rigid_bodies.csv','--rigid-body','orbbec_ego4','--nokov-time-field','device_timestamp_raw','--nokov-time-scale','0.001','--output-dir',sync,'--no-plot',*optical)
         return [normalized/'multiview_frames.csv',sync/'imu_nokov_sync.json']
     if no==3:
         call(EGO/'scripts/align_native_dual_nokov.py','--dataset',normalized,'--nokov',nokov,'--sync',sync/'imu_nokov_sync.json','--seed-alignment',cfg['initial_alignment'],'--output',align)

@@ -117,6 +117,10 @@ def run(args):
         configure_torch()
         cfg['parameters'] = dict(parameters, deterministic_contour=True)
     if cfg['mode']=='from_raw':
+        if "sync_mode" in cfg:
+            if cfg["parameters"].get("sync_mode", cfg["sync_mode"]) != cfg["sync_mode"]:
+                raise ValueError("Conflicting sync_mode settings")
+            cfg["parameters"]["sync_mode"] = cfg["sync_mode"]
         cfg.setdefault('fit_method','legacy')
         cfg.setdefault('wrist_policy','manual' if cfg.get('reuse_historical_005_wrist') or cfg.get('wrist_sync') else 'adaptive_measured')
         if cfg['wrist_policy'] not in ('manual','adaptive_measured'):

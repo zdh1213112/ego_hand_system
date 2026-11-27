@@ -27,7 +27,7 @@ def run(args, profile, resolve_sources):
         raise ValueError("sdk_and_optics does not accept --wilor-observations")
     cfg = profile["label_pipeline"]
     if (
-        set(profile) - set(gate.OPTIONS) - {"deterministic_contour", "fast_exact_pipeline", "fast_exact", "batched_window_fit", "batched_fit", "pose_prior", "prior_weight"} != {"schema_version", "label_pipeline"}
+        set(profile) - set(gate.OPTIONS) - {"sync_mode", "deterministic_contour", "fast_exact_pipeline", "fast_exact", "batched_window_fit", "batched_fit", "pose_prior", "prior_weight"} != {"schema_version", "label_pipeline"}
         or ("deterministic_contour" in profile and type(profile["deterministic_contour"]) is not bool)
         or profile["schema_version"] != 1
         or not isinstance(cfg, dict)
@@ -102,6 +102,10 @@ def run(args, profile, resolve_sources):
     if len(hands) == 1 and (physical or policy["optical_holdout_camera"]):
         raise ValueError("Optical holdout requires the dual-hand pipeline")
     actual = provenance(REPO,cfg,name,hands,weights,obs,seed,placement,single_config,profile.get("deterministic_contour"), physical, profile)
+    sync_mode = actual["effective_parameters"]["sync_mode"]
+    if len(hands) == 1 and sync_mode != "imu_gyro":
+        raise ValueError("Multimodal sync currently requires the native dual-hand pipeline")
+    settings["sync_mode"] = sync_mode
     actual["effective_parameters"].update(policy)
     from recordings import pose_settings
     prior = {key: actual["effective_parameters"][key] for key in ("pose_prior", "prior_weight")}
@@ -283,11 +287,14 @@ def run(args, profile, resolve_sources):
             mano_directory=str(REPO / "models/mano"),
             native_wilor=str(obs) if obs is not None else None,
             **policy,
+            sync_mode=sync_mode,
             verify_exposure_clock=True,
         )
         if cfg.get("overrides",{}).get("parameters"):
             config["parameters"] = {k:actual["effective_parameters"][k] for k in cfg["overrides"]["parameters"] if k!="v4"}
         config.setdefault("parameters", {}).update(prior)
+        if sync_mode != "imu_gyro":
+            config["parameters"]["sync_mode"] = sync_mode
         if enabled:
             config["deterministic_contour"] = True
         if fast["fast_exact_pipeline"]:

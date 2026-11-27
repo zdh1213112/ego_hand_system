@@ -59,6 +59,9 @@ def parse_args() -> argparse.Namespace:
         "--nokov-time-scale", type=float, default=None,
         help="seconds per NOKOV timestamp unit; defaults to 1e-9 for receive_*_ns",
     )
+    parser.add_argument("--sync-mode", choices=("imu_gyro", "imu_accel_optical"), default="imu_gyro")
+    parser.add_argument("--optical-dataset", type=Path, help="Normalized native four-camera exposures")
+    parser.add_argument("--seed-alignment", type=Path, help="Head-to-camera0 rigid mount seed")
     parser.add_argument("--no-plot", action="store_true")
     return parser.parse_args()
 
@@ -78,7 +81,7 @@ def scalar_timestamp_ns(value: Any, fallback: int) -> int:
         return fallback
 
 
-def read_ego_gyro(path: Path, topic: str) -> tuple[np.ndarray, np.ndarray]:
+def read_ego_gyro(path: Path, topic: str, field: str = "angular_velocity") -> tuple[np.ndarray, np.ndarray]:
     try:
         from mcap.reader import make_reader
         from mcap_protobuf.decoder import DecoderFactory
@@ -98,7 +101,7 @@ def read_ego_gyro(path: Path, topic: str) -> tuple[np.ndarray, np.ndarray]:
             stamp = scalar_timestamp_ns(
                 getattr(header, "timestamp", None), int(message.log_time)
             )
-            angular = getattr(decoded, "angular_velocity", None)
+            angular = getattr(decoded, field, None)
             if angular is None:
                 continue
             values = (float(angular.x), float(angular.y), float(angular.z))
@@ -117,7 +120,7 @@ def read_ego_gyro(path: Path, topic: str) -> tuple[np.ndarray, np.ndarray]:
     return ts[keep], values[keep]
 
 
-def read_ego_gyro_csv(path: Path) -> tuple[np.ndarray, np.ndarray]:
+def read_ego_gyro_csv(path: Path, sample_type: str = "gyro") -> tuple[np.ndarray, np.ndarray]:
     """Read Orbbec EGO4 gyro samples and convert Unix microseconds to ns."""
     samples: list[tuple[int, tuple[float, float, float]]] = []
     with path.open("r", encoding="utf-8-sig", newline="") as stream:
@@ -127,7 +130,7 @@ def read_ego_gyro_csv(path: Path) -> tuple[np.ndarray, np.ndarray]:
         if missing:
             raise RuntimeError(f"Orbbec IMU CSV is missing fields: {sorted(missing)}")
         for row in reader:
-            if row["type"].strip().lower() != "gyro":
+            if row["type"].strip().lower() != sample_type:
                 continue
             try:
                 timestamp_ns = int(row["timestamp_us"]) * 1000
@@ -484,8 +487,9 @@ def write_aligned_csv(
     ego_origin_ns: int,
     nokov_origin_raw: int,
     nokov_scale: float,
+    clock_scale: float = 1.0,
 ) -> tuple[float, np.ndarray, np.ndarray, np.ndarray]:
-    target_nokov_s = ego_grid + offset_s
+    target_nokov_s = ego_grid * clock_scale + offset_s
     valid = (target_nokov_s >= nokov_grid[0]) & (target_nokov_s <= nokov_grid[-1])
     aligned_nokov = np.full_like(ego_signal, np.nan)
     aligned_nokov[valid] = np.interp(
@@ -795,10 +799,32 @@ def main() -> int:
 
     output = args.output_dir.resolve()
     output.mkdir(parents=True, exist_ok=True)
+    clock_scale = 1.0
+    audit = None
+    if args.sync_mode == "imu_accel_optical":
+        if not args.optical_dataset or not args.seed_alignment:
+            raise ValueError("Optical synchronization requires native exposures and a mount seed")
+        if __package__:
+            from . import multimodal_sync
+        else:
+            sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+            from stages import multimodal_sync
+        accel_ts, accel = (read_ego_gyro_csv(ego_path, "accel") if args.ego_imu_csv
+                           else read_ego_gyro(ego_path, args.imu_topic, "linear_acceleration"))
+        acceleration = multimodal_sync.acceleration_peak(
+            (accel_ts-ego_ts[0])*1e-9, accel, (ego_ts-ego_ts[0])*1e-9, ego_gyro,
+            (nokov_pose_ts-nokov_origin_raw)*nokov_scale, nokov_positions_mm*.001,
+            args.max_offset_s, args.min_overlap_s, offset_s)
+        mapping = dict(ego_origin_timestamp_ns=int(ego_ts[0]), nokov_origin_timestamp_raw=nokov_origin_raw,
+                       nokov_seconds_per_timestamp_unit=nokov_scale, nokov_origin_field=args.nokov_time_field,
+                       rigid_body=args.rigid_body)
+        audit = multimodal_sync.measure(args.optical_dataset, nokov_path.parent, args.seed_alignment,
+                                         mapping, offset_s, corr, acceleration, output)
+        offset_s, clock_scale = audit["b_s"], audit["a"]
     aligned_csv = output / "imu_nokov_aligned_signals.csv"
     overlap_s, _target_nokov, aligned_nokov, valid = write_aligned_csv(
         aligned_csv, ego_grid, ego_uniform, nokov_grid, nokov_uniform,
-        offset_s, int(ego_ts[0]), nokov_origin_raw, nokov_scale,
+        offset_s, int(ego_ts[0]), nokov_origin_raw, nokov_scale, clock_scale,
     )
     aligned_corr = pearson(ego_uniform[valid], aligned_nokov[valid])
     pose_csv = output / "nokov_pose_at_ego_imu_timestamps.csv"
@@ -815,11 +841,14 @@ def main() -> int:
         int(ego_ts[0]),
         nokov_origin_raw,
         nokov_scale,
-        1.0,
+        clock_scale,
         offset_s,
         args.max_interpolation_gap_s,
         args.smooth_ms,
     )
+    if audit is not None:
+        coverage = interpolation_result["coverage"]["overlap_valid_ratio"]
+        interpolation_result["status"] = "ok" if coverage >= .98 and audit["confidence"] == "strong" else "needs_review"
     interpolation_json = output / "ego_nokov_interpolation_validation.json"
     interpolation_json.write_text(
         json.dumps(interpolation_result, ensure_ascii=False, indent=2) + "\n",
@@ -833,16 +862,20 @@ def main() -> int:
         confidence = "usable"
     else:
         confidence = "weak"
+    if audit is not None:
+        confidence = audit["confidence"]
     warnings: list[str] = []
-    if confidence == "weak":
+    if audit is not None and confidence == "weak":
+        warnings.append("multi-camera optical clock or independent IMU support insufficient; inspect multimodal.gates")
+    elif confidence == "weak":
         warnings.append("sync peak is weak or ambiguous; repeat a more distinctive head-motion sequence")
     if ego_activity < 0.2 or nokov_activity < 0.2:
         warnings.append("angular activity is low; add clear yaw, pitch and roll pulses")
     if abs(offset_s) >= args.max_offset_s - 1.0 / args.resample_hz:
         warnings.append("best offset reached the search boundary; increase --max-offset-s")
-    if min(float(ego_grid[-1]), float(nokov_grid[-1])) > 120.0:
+    if audit is None and min(float(ego_grid[-1]), float(nokov_grid[-1])) > 120.0:
         warnings.append("long recording detected; first-stage a=1 ignores clock drift")
-    if interpolation_result["status"] != "ok":
+    if interpolation_result["status"] != "ok" and (audit is None or interpolation_result["coverage"]["overlap_valid_ratio"] < .98):
         warnings.append(
             "less than 98% of overlapping EGO timestamps received a safe NOKOV pose "
             "interpolation; inspect ego_nokov_interpolation_validation.json"
@@ -907,6 +940,13 @@ def main() -> int:
         },
         "warnings": warnings,
     }
+    if audit is not None:
+        result.update(sync_mode=args.sync_mode, method="head_gyro_acceleration_and_four_camera_spot_reprojection",
+                      multimodal=audit, clock_drift_note=audit["drift"]["decision"])
+        result["time_mapping"]["a"] = clock_scale
+        result["time_mapping"]["ego_to_nokov_raw_equation"] = (
+            "nokov_raw = nokov_origin_raw + (a*(ego_timestamp_ns-ego_origin_timestamp_ns)*1e-9+b_s)"
+            "/nokov_seconds_per_timestamp_unit")
     json_path = output / "imu_nokov_sync.json"
     json_path.write_text(
         json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"

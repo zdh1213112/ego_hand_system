@@ -18,7 +18,37 @@ HANDS=('left','right')
 def load(p):
     return json.loads(p.read_text())
 
-def evidence(ego,sessions,dest):
+def optical_inputs(ego, session, out):
+    """Use the same lossless conversion and timestamp normalization as raw export step02."""
+    sys.path.insert(0, str(PACKAGE.parent))
+    from export_ego_nokov_labels import raw_links
+    group = out / 'sources'
+    group.mkdir(exist_ok=True)
+    for source in (ego, session):
+        link = group / source.name
+        if not link.exists():
+            link.symlink_to(source.resolve(), target_is_directory=True)
+        if not link.samefile(source):
+            raise ValueError(f"Pairing source changed: {link}")
+    converted = out / 'converted'
+    subprocess.run([sys.executable, str(PACKAGE/'stages/convert.py'), '--group', str(group),
+                    '--output', str(converted)], check=True)
+    links, imu = raw_links(converted/ego.name)
+    raw = out / 'native_input'
+    raw.mkdir(exist_ok=True)
+    for name, source in links.items():
+        link = raw/name
+        if not link.exists():
+            link.symlink_to(source.resolve(strict=True))
+        if not link.samefile(source):
+            raise ValueError(f"Exposure source changed: {link}")
+    native = out/'normalized'
+    subprocess.run([sys.executable, str(PACKAGE.parents[1]/'scripts/normalize_orbbec_ego4_session.py'),
+                    '--session', str(raw), '--output', str(native)], check=True)
+    return imu, native
+
+
+def evidence(ego,sessions,dest,sync_mode="imu_gyro",seed=None):
     mcap,=ego.glob('part0001/*.mcap')
     rec=ego.name.rsplit('_',1)[1]
     cap=load(next(ego.glob('meta*.json')))['recording']
@@ -46,8 +76,12 @@ def evidence(ego,sessions,dest):
     row['actual_valid_stream_ids']=actual
     out=dest/'pairing'/rec
     out.mkdir(parents=True,exist_ok=True)
+    source=['--ego-mcap',str(mcap),'--imu-topic','/imu']
+    if sync_mode=='imu_accel_optical':
+        imu,native=optical_inputs(ego,session,out)
+        source=['--ego-imu-csv',str(imu),'--sync-mode',sync_mode,'--optical-dataset',str(native),'--seed-alignment',str(seed)]
     with (out/'sync.log').open('w') as log:
-        ret=subprocess.run([sys.executable,'-B',str(PACKAGE/'stages/synchronize.py'),'--ego-mcap',str(mcap),'--imu-topic','/imu','--nokov-csv',str(d/'nokov_rigid_bodies.csv'),'--rigid-body','orbbec_ego4','--nokov-time-field','device_timestamp_raw','--nokov-time-scale','0.001','--output-dir',str(out),'--no-plot'],stdout=log,stderr=subprocess.STDOUT)
+        ret=subprocess.run([sys.executable,'-B',str(PACKAGE/'stages/synchronize.py'),*source,'--nokov-csv',str(d/'nokov_rigid_bodies.csv'),'--rigid-body','orbbec_ego4','--nokov-time-field','device_timestamp_raw','--nokov-time-scale','0.001','--output-dir',str(out),'--no-plot'],stdout=log,stderr=subprocess.STDOUT)
     result=out/'imu_nokov_sync.json'
     sync=load(result) if not ret.returncode and result.exists() else {}
     row.update(sync=sync.get('confidence','failed'),corr=sync.get('quality',{}).get('peak_correlation'),offset_s=sync.get('time_mapping',{}).get('b_s'))
@@ -63,7 +97,11 @@ def run(cfg):
     dest.mkdir(exist_ok=True,parents=True)
     sessions={s:load(s/'nokov/capture_metadata.json') for s in sorted((root/'session_20261120').iterdir()) if s.is_dir()}
     egos=sorted((root/'EGO-4B_20261120').glob('EGO-*'))
-    with ThreadPoolExecutor(max_workers=3) as pool:records=list(pool.map(lambda e:evidence(e,sessions,dest),egos))
+    sys.path.insert(0,str(PACKAGE.parent))
+    from label_export_settings import resolve_sync_mode
+    mode=resolve_sync_mode(cfg)
+    seed=(PROJECT/cfg["initial_alignment"] if "initial_alignment" in cfg else PACKAGE.parent/"configs/native_nokov_mount_seed.json")
+    with ThreadPoolExecutor(max_workers=3) as pool:records=list(pool.map(lambda e:evidence(e,sessions,dest,mode,seed),egos))
     names=[r['session'] for r in records if r['eligible']]
     if len(set(names))!=len(names):raise ValueError('同一 NOKOV 会话发生重复配对')
     (dest/'pairing.json').write_text(json.dumps(records,ensure_ascii=False,indent=2)+'\n')
