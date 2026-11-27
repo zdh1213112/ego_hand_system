@@ -20,8 +20,23 @@ def events(flex):
     return np.concatenate([hyper,zig[...,None]],axis=-1),np.concatenate([mask,mask[:,:,1:].all(-1,keepdims=True)],axis=-1)
 
 
-def run(root, out=None):
+def export_issues(root, review, fit, selected):
+    from recordings.gate import physical_gate
+    target = json.loads((root / 'review/dataset_targets.json').read_text())
+    if not physical_gate() and not any(target[h]['failed_19'] for h in ('left', 'right')):
+        return {}
+    run(root, review, fit, selected)
+    hands = json.loads((review / 'unsupported_exposures.json').read_text())['hands']
+    return {(issue['sync'], side): issue for side, hand in enumerate(('left', 'right'))
+            for issue in hands[hand]}
+
+
+def run(root, out=None, fit=None, selected=None):
     case=setup(root/'records/raw_case.json')
+    from recordings.gate import physical_gate
+    if physical_gate():
+        from recordings.physical_anatomy import audit
+        return audit(root, out or root/'review', case, fit or {}, selected or {})
     from anatomy_common import signed_flex,DIGITS,JOINTS
     g=case.recording
     used={0:set(),1:set()}

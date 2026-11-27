@@ -32,3 +32,22 @@ def check(root,archive):
     f=root/'records/same_exposure_check.json';write_json(f,dict(frames=len(x),compared_fields=cols,
         max_clock_difference_ns=0,source_frame_mismatches=0,observed_cam_left_right=count))
     return f
+
+
+def check_clocks(root):
+    native=root/'native/processed/ego/normalized_multiview'
+    with (native/'multiview_frames.csv').open() as stream:
+        rows=list(csv.DictReader(stream))
+    if not rows:raise ValueError('Empty four-camera exposure timeline')
+    ref=np.array([int(r['reference_timestamp_ns']) for r in rows],np.int64)
+    np.testing.assert_array_equal([int(r['sync_index']) for r in rows],np.arange(len(rows)))
+    if (np.diff(ref)<=0).any():raise ValueError('Unordered exposure timeline')
+    for c in range(4):
+        name=f'camera{c}'
+        with (native/'cameras'/name/'timestamps.csv').open() as stream:
+            clock={int(r['frame_index']):int(r['timestamp_ns']) for r in csv.DictReader(stream)}
+        times=np.array([clock[int(r[name+'_frame_index'])] for r in rows],np.int64)
+        np.testing.assert_array_equal(times,[int(r[name+'_timestamp_ns']) for r in rows])
+        np.testing.assert_allclose((times-ref)/1000,[float(r[name+'_delta_us']) for r in rows],rtol=0,atol=1e-6)
+        if c==0:np.testing.assert_array_equal(times,ref)
+    write_json(root/'records/same_exposure_check.json',dict(frames=len(rows),cameras=4,source='native_frame_timestamps',mismatches=0))

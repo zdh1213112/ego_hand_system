@@ -3,6 +3,7 @@
 The only image resampling is a fixed training ROI; calibration and exported geometry
 remain in the real camera's distorted image coordinates.
 """
+import os
 import sys
 from pathlib import Path
 
@@ -51,13 +52,18 @@ def project_native(vertices, records, side):
     return uv, camera[..., 2]
 
 
-def raster_mask(context, uv, depth, faces, boxes, resolution):
+def clip_vertices(uv, depth, boxes):
     # OpenCV pixel centers are integer; nvdiffrast follows bottom-up OpenGL images.
     center = boxes[:, None, :2]
     size = boxes[:, None, 2:3]
     xy = (uv + .5 - center) / size * 2 - 1
     clip = torch.cat([xy[..., :1], -xy[..., 1:], depth[..., None] / 3 - .9,
                       torch.ones_like(depth[..., None])], -1).contiguous()
+    return clip
+
+
+def raster_mask(context, uv, depth, faces, boxes, resolution):
+    clip = clip_vertices(uv, depth, boxes)
     rast, _ = dr.rasterize(context, clip, faces, resolution=[resolution, resolution], grad_db=False)
     hard = (rast[..., 3:] > 0).to(clip.dtype)
     alpha = dr.antialias(hard.contiguous(), rast, clip, faces)
@@ -121,3 +127,78 @@ class FullMaskBatch:
         iou = intersection/union
         sdf = ((pred*(1-self.target)*self.outside + (1-pred)*self.target*self.inside)*self.domain).sum((1, 2))/self.target_area/5
         return ((1-iou)*self.weights).sum(), (sdf*self.weights).sum(), (iou*self.weights).sum()
+
+
+def ordered_mask(clip, triangles, resolution, context):
+    """Render the same binary MANO mask and accumulate each active edge independently.
+
+    The forward edge buffer comes from the project's nvdiffrast runtime. Each int4 item
+    stores pixel xy, view/edge flags, and a float coverage value. Sorting the two possible
+    edges of each pixel stabilizes contributions to shared pixels and mesh vertices.
+    """
+    from nvdiffrast.torch import ops
+
+    with torch.no_grad():
+        raster_clip = clip.float().contiguous()
+        raster, _ = dr.rasterize(context, raster_clip, triangles, (resolution, resolution), grad_db=False)
+        hard = (raster[..., 3:] > 0).float().contiguous()
+        topology = dr.antialias_construct_topology_hash(triangles)
+        _, buffer = ops._nvdiffrast_c.antialias_fwd(hard, raster, raster_clip, triangles, topology)
+        if buffer.dtype != torch.float32 or buffer.numel() != 4 + 8 * hard.numel():
+            raise RuntimeError('Unexpected nvdiffrast edge-buffer layout for native label fitting')
+        rows = buffer.view(torch.int32).reshape(-1, 4)
+        edges = rows[1:1 + int(rows[0, 0])]
+        edges = edges[edges[:, 3] != 0]
+        flags = edges[:, 2].long()
+        view = flags >> 16
+        down = (flags >> 2) & 1
+        pixel = (view * resolution + edges[:, 1]) * resolution + edges[:, 0]
+        order = (2 * pixel + down).argsort()
+        pixel, view, down, flags, edges = (array[order] for array in (pixel, view, down, flags, edges))
+        adjacent = pixel + torch.where(down.bool(), resolution, 1)
+        nearer_neighbor = (flags >> 3) & 1
+        foreground = torch.where(nearer_neighbor.bool(), adjacent, pixel)
+        face_id = raster[..., 3].reshape(-1)[foreground].long() - 1
+        face = triangles[face_id].long()
+        opposite = flags & 3
+        first = face.gather(1, ((opposite + 1) % 3)[:, None])[:, 0]
+        second = face.gather(1, ((opposite + 2) % 3)[:, None])[:, 0]
+        half = resolution / 2
+        center_x = edges[:, 0] + nearer_neighbor * (1 - down) + .5 - half
+        center_y = edges[:, 1] + nearer_neighbor * down + .5 - half
+        coverage = edges[:, 3].contiguous().view(torch.float32)
+        destination = torch.where(coverage > 0, pixel, adjacent)
+        colors = hard.reshape(-1).to(clip.dtype)
+        contrast = colors[adjacent] - colors[pixel]
+
+    def pixel_offset(vertex):
+        point = clip[view, vertex]
+        x = point[:, 0] / point[:, 3] * half - center_x
+        y = point[:, 1] / point[:, 3] * half - center_y
+        return torch.where(down.bool(), y, x), torch.where(down.bool(), x, y)
+
+    x1, y1 = pixel_offset(first)
+    x2, y2 = pixel_offset(second)
+    span = y2 - y1
+    # For a locally fixed visible edge, intercept = x1 - y1 * dx / dy.
+    # Native forward clamps this crossing to the two adjacent pixel centres.
+    # Reconstruct its coverage analytically; only nonzero, crossing edges reach
+    # this point, so span is nonzero. No position-dependent epsilon is needed.
+    intercept = (x1 * y2 - x2 * y1) / span
+    sign = 1 - 2 * nearer_neighbor
+    alpha = sign * (.5 - (sign * intercept).clamp(0, 1))
+    # Native slot order was normalized above. Strict CUDA determinism handles
+    # repeated destination pixels and repeated vertex indices in autograd.
+    return torch.index_add(colors, 0, destination, contrast * alpha).reshape_as(hard)[..., 0].flip(1)
+
+
+class OrderedFullMaskBatch(FullMaskBatch):
+    def render(self, vertices):
+        uv, depth = project_native(vertices[self.frame], self.records, self.side)
+        clip = clip_vertices(uv, depth, self.boxes)
+        return ordered_mask(clip, self.faces, self.resolution, self.context)
+
+
+# Every solver imports this same class, including the dense pass and fingertip lock.
+if os.environ.get('EGO_DETERMINISTIC_CONTOUR') == '1':
+    FullMaskBatch = OrderedFullMaskBatch

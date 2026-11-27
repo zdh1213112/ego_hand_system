@@ -1,6 +1,7 @@
 """Refine bounded poses on reliable whole-hand masks while retaining the measured-marker and SDK gates."""
 import argparse
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -80,6 +81,8 @@ def refine(model, fit, idx, records, side, axes, limits, sensor, reference_error
         base_iou = silhouette_per_frame(masks,tensor(fit['vertices'][idx]))
         counts = torch.bincount(masks.frame,minlength=len(times)).clamp_min(1)
         def mean_per_frame(values):
+            if os.environ.get('EGO_DETERMINISTIC_CONTOUR') == '1':
+                return torch.stack([values[masks.frame == i].sum() for i in range(len(times))]) / counts
             return torch.zeros_like(counts,dtype=values.dtype).scatter_add_(0,masks.frame,values)/counts
         best = base.clone()
         best_iou = mean_per_frame(base_iou)

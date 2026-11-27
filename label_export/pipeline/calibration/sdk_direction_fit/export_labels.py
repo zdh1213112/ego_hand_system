@@ -28,6 +28,8 @@ def main():
         row = dict(stage=name, command=command, returncode=None); commands.append(row)
         (output / 'commands.json').write_text(json.dumps(commands, indent=2)); print(name, flush=True)
         env = dict(os.environ, PYTHONNOUSERSITE='1'); env.pop('PYTHONPATH', None)
+        if env.get('EGO_DETERMINISTIC_CONTOUR') == '1':
+            env['PYTHONPATH'] = env['EGO_DETERMINISTIC_SITE']
         with (output / 'logs' / f'{name}.log').open('w') as f:
             result = subprocess.run(command, stdout=f, stderr=subprocess.STDOUT, env=env)
         row['returncode'] = result.returncode

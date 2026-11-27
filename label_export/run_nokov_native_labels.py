@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 import numpy as np
 from label_generation_config import load_label_generation_config, require_available_mode
 
@@ -31,6 +32,7 @@ def main():
     p.add_argument('--dry-run', action='store_true')
     p.add_argument('--cameras', nargs='+', default=['camera0','camera1'], help='physical cameras for projection/export; this does not enable RGB MANO optimization')
     p.add_argument('--label-config', type=Path, help='JSON label-generation config; multiview MANO optimization defaults to false')
+    p.add_argument('--skip-export', action='store_true', help='Return the MANO seed without exporting intermediate labels')
     a = p.parse_args()
     label_config = load_label_generation_config(a.label_config)
     require_available_mode(label_config)
@@ -72,6 +74,8 @@ def main():
         raise FileExistsError(f'Use a new output directory: {out}')
     env = dict(os.environ, PYTHONNOUSERSITE='1', PYTHONDONTWRITEBYTECODE='1')
     env.pop('PYTHONPATH', None)
+    if env.get('EGO_DETERMINISTIC_CONTOUR') == '1':
+        env['PYTHONPATH'] = env['EGO_DETERMINISTIC_SITE']
     commands = []
     def run(name, script, arguments):
         cmd = [sys.executable, '-B', str(script), *map(str, arguments)]
@@ -82,8 +86,11 @@ def main():
             return
         (out/'commands.json').write_text(json.dumps(commands, indent=2)+'\n')
         print(f'[{name}] {out / "logs" / (name + ".log")}', flush=True)
+        start = time.monotonic()
         with (out/'logs'/(name+'.log')).open('w') as log:
             result = subprocess.run(cmd, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
+        if env.get('EGO_DETERMINISTIC_CONTOUR') == '1':
+            entry['elapsed_s'] = time.monotonic() - start
         entry['returncode'] = result.returncode
         (out/'commands.json').write_text(json.dumps(commands, indent=2)+'\n')
         if result.returncode:
@@ -115,6 +122,8 @@ def main():
         '--w-3d',1,'--w-2d',0,'--min-fit-observed-points',12,'--max-unobserved-gap',3,
         '--w-pose',.00005,'--w-shape',.0001,'--w-temporal',.002,'--w-rigid-temporal',.002,
         '--w-acceleration',.001,'--boundary-weight',.02,'--device',a.device,'--no-video'])
+    if a.skip_export:
+        return
     config = dict(mano_source=str(ROOT/'third_party/MANO'),mano_model_dir=str(ROOT/'models/mano'),
         recordings=[dict(name=group,fusion=str(out/'nokov_observations_cam01'),
         mano_fit=str(out/'mano_fit_full_cam01'),dataset=str(dataset),

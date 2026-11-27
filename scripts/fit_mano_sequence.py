@@ -8,6 +8,7 @@ import builtins
 import csv
 import inspect
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -37,6 +38,14 @@ MEDIAPIPE_NAMES = (
     "ring_mcp", "ring_pip", "ring_dip", "ring_tip",
     "pinky_mcp", "pinky_pip", "pinky_dip", "pinky_tip",
 )
+
+
+def median_values(values, dim):
+    """Compute the lower median for a small coordinate-wise initialization sample."""
+    if values.is_cuda and os.environ.get("EGO_DETERMINISTIC_CONTOUR") == "1":
+        # CUDA median(dim) also computes tie indices and raises in strict mode.
+        return values.cpu().median(dim=dim).values.to(values.device)
+    return values.median(dim=dim).values
 
 
 def parse_args() -> argparse.Namespace:
@@ -532,7 +541,7 @@ def image_space_translation_alignment(
             continue
         indices = torch.as_tensor(selected, dtype=torch.long, device=joints.device)
         residual = left_px[frame, indices] - predicted[frame, indices]
-        pixel_offset = residual.median(dim=0).values
+        pixel_offset = median_values(residual, dim=0)
         depth = rectified[frame, indices, 2].median().clamp_min(0.05)
         delta_rectified = torch.stack((
             pixel_offset[0] * depth / fx,
@@ -549,7 +558,7 @@ def image_space_translation_alignment(
     # introducing the visible phase delay of a causal low-pass filter.
     smoothed = correction.clone()
     for frame in range(1, frame_count - 1):
-        smoothed[frame] = correction[frame - 1:frame + 2].median(dim=0).values
+        smoothed[frame] = median_values(correction[frame - 1:frame + 2], dim=0)
     return smoothed
 
 
@@ -608,6 +617,28 @@ def initialize_rigid_parameters(model, target, valid, confidence, pca_components
 def sample_observation_points(vertices, joints, surface_marker_indices=None):
     """Choose surface attachments for physical markers, preserving MANO joints."""
     return joints if surface_marker_indices is None else vertices[:, surface_marker_indices]
+
+
+def bounded_zero_loss_inputs(obs, args):
+    """Sufficient bounds for finite native loss terms. Missing marker/pixel NaNs are masked."""
+    if "native_views" not in obs:
+        return False
+    def bounded(value, limit, missing=False):
+        value = np.asarray(value)
+        return bool(np.all((np.abs(value) <= limit) | (missing & np.isnan(value))))
+    conf = np.asarray(obs["confidence"])
+    if not bounded(conf, 1) or np.any(conf < 0) or conf.size > 100_000_000:
+        return False
+    if not bounded(obs["positions"], 100, missing=True):
+        return False
+    if any(not bounded(obs[key], 1e5, missing=True) for key in ("left_px", "right_px")):
+        return False
+    if not all(0 < getattr(args, key, default) <= 10 for key, default in
+               (("pinch_threshold_m", .025), ("contact_tip_threshold_m", .035))):
+        return False
+    limits = {"K": 1e5, "distortion": 10, "rotation": 2, "translation": 100}
+    return all(bounded(view[key], limit) for view in obs["native_views"].values()
+               for key, limit in limits.items())
 
 
 def optimize_track(model, observations: dict, args: argparse.Namespace, device):
@@ -713,7 +744,7 @@ def optimize_track(model, observations: dict, args: argparse.Namespace, device):
         for frame in range(frame_count):
             if not torch.isfinite(wrist[frame]).all():
                 available = target[frame, fit_valid[frame]]
-                wrist[frame] = available.median(dim=0).values if len(available) else torch.tensor(
+                wrist[frame] = median_values(available, dim=0) if len(available) else torch.tensor(
                     [0.0, 0.0, 0.25], device=device
                 )
         transl = wrist.detach().clone().requires_grad_(True)
@@ -733,38 +764,56 @@ def optimize_track(model, observations: dict, args: argparse.Namespace, device):
         per_transition = delta.square().mean(dim=-1)
         return (per_transition * weights).sum() / weights.sum().clamp_min(1.0)
 
+    skip_zero = (os.environ.get("EGO_FAST_SKIP_ZERO_TERMS") == "1"
+                 and bounded_zero_loss_inputs(observations, args))
     def objective(ids, include_temporal: bool, boundary=None):
         batch_betas = betas.expand(len(ids), -1)
         vertices, joints, _ = run_model(
             model, batch_betas, orient[ids], pose[ids], transl[ids]
         )
+        return terms_for(ids, include_temporal, vertices, joints, pose, orient, transl, ids, boundary)
+
+    def terms_for(ids, include_temporal, vertices, joints, local_pose, local_orient, local_transl, parameter_ids, boundary=None):
         mask = fit_valid[ids]
         weights3d = confidence[ids] * mask
         fit_points = sample_observation_points(vertices, joints, marker_indices)
         loss3d = robust_weighted_loss(fit_points - target[ids], weights3d, 0.006)
 
-        left_prediction, right_prediction = predict_views(fit_points)
-        weights2d_left = image_observation_weights(
-            confidence[ids], left_px[ids], left_px_valid[ids] & fit_valid[ids]
-        )
-        weights2d_right = image_observation_weights(
-            confidence[ids], right_px[ids], right_px_valid[ids] & fit_valid[ids]
-        )
-        loss2d = robust_weighted_loss((left_prediction - left_px[ids]) / 100.0, weights2d_left, 0.02)
-        loss2d += robust_weighted_loss((right_prediction - right_px[ids]) / 100.0, weights2d_right, 0.02)
-        pinch_loss = pinch_distance_loss(
-            fit_points, target[ids], mask, confidence[ids],
-            getattr(args, "pinch_threshold_m", 0.025),
-        )
-        contact_tip_loss = contact_tip_alignment_loss(
-            fit_points, target[ids], mask, confidence[ids],
-            left_prediction, right_prediction, left_px[ids], right_px[ids],
-            left_px_valid[ids] & fit_valid[ids], right_px_valid[ids] & fit_valid[ids],
-            getattr(args, "contact_tip_threshold_m", 0.035),
-        )
+        # Keep final diagnostics and unbounded inputs on the reference path.
+        # With |xyz| <= 100 m, native theta <= pi and radius >= 1e-7, the bounded
+        # calibration and observations above keep each weighted sum finite in fp32.
+        skip = skip_zero and torch.is_grad_enabled() and bool((fit_points.detach().abs() <= 100).all())
+        need_image = not skip or args.w_2d != 0
+        need_pinch = not skip or getattr(args, "w_pinch", 0.0) != 0
+        need_tips = not skip or getattr(args, "w_contact_tips", 0.0) != 0
+        zero = fit_points.new_zeros(()) if skip else None
+        loss2d = pinch_loss = contact_tip_loss = zero
+        if need_image or need_tips:
+            left_prediction, right_prediction = predict_views(fit_points)
+        if need_image:
+            weights2d_left = image_observation_weights(
+                confidence[ids], left_px[ids], left_px_valid[ids] & fit_valid[ids]
+            )
+            weights2d_right = image_observation_weights(
+                confidence[ids], right_px[ids], right_px_valid[ids] & fit_valid[ids]
+            )
+            loss2d = robust_weighted_loss((left_prediction - left_px[ids]) / 100.0, weights2d_left, 0.02)
+            loss2d += robust_weighted_loss((right_prediction - right_px[ids]) / 100.0, weights2d_right, 0.02)
+        if need_pinch:
+            pinch_loss = pinch_distance_loss(
+                fit_points, target[ids], mask, confidence[ids],
+                getattr(args, "pinch_threshold_m", 0.025),
+            )
+        if need_tips:
+            contact_tip_loss = contact_tip_alignment_loss(
+                fit_points, target[ids], mask, confidence[ids],
+                left_prediction, right_prediction, left_px[ids], right_px[ids],
+                left_px_valid[ids] & fit_valid[ids], right_px_valid[ids] & fit_valid[ids],
+                getattr(args, "contact_tip_threshold_m", 0.035),
+            )
         silhouette_loss = (contour_loss(vertices, ids, rgb)
                            if rgb is not None else vertices.sum() * 0.)
-        pose_prior = pose[ids].square().mean()
+        pose_prior = local_pose[parameter_ids].square().mean()
         shape_prior = betas.square().mean()
         pose_temporal = torch.tensor(0.0, device=device)
         rigid_temporal = torch.tensor(0.0, device=device)
@@ -772,28 +821,28 @@ def optimize_track(model, observations: dict, args: argparse.Namespace, device):
         if include_temporal and len(ids) > 1:
             transition_weights = transition_profile["temporal_strength"][ids[1:]]
             pose_temporal = weighted_transition_mean(
-                pose[ids[1:]] - pose[ids[:-1]], transition_weights
+                local_pose[parameter_ids[1:]] - local_pose[parameter_ids[:-1]], transition_weights
             )
             rigid_temporal = 0.25 * weighted_transition_mean(
-                orient[ids[1:]] - orient[ids[:-1]], transition_weights
+                local_orient[parameter_ids[1:]] - local_orient[parameter_ids[:-1]], transition_weights
             )
             rigid_temporal += 5.0 * weighted_transition_mean(
-                transl[ids[1:]] - transl[ids[:-1]], transition_weights
+                local_transl[parameter_ids[1:]] - local_transl[parameter_ids[:-1]], transition_weights
             )
             if len(ids) > 2:
                 acceleration_weights = torch.maximum(
                     transition_weights[1:], transition_weights[:-1]
                 )
                 acceleration = weighted_transition_mean(
-                    pose[ids[2:]] - 2.0 * pose[ids[1:-1]] + pose[ids[:-2]],
+                    local_pose[parameter_ids[2:]] - 2.0 * local_pose[parameter_ids[1:-1]] + local_pose[parameter_ids[:-2]],
                     acceleration_weights,
                 )
                 acceleration += 0.25 * weighted_transition_mean(
-                    orient[ids[2:]] - 2.0 * orient[ids[1:-1]] + orient[ids[:-2]],
+                    local_orient[parameter_ids[2:]] - 2.0 * local_orient[parameter_ids[1:-1]] + local_orient[parameter_ids[:-2]],
                     acceleration_weights,
                 )
                 acceleration += 5.0 * weighted_transition_mean(
-                    transl[ids[2:]] - 2.0 * transl[ids[1:-1]] + transl[ids[:-2]],
+                    local_transl[parameter_ids[2:]] - 2.0 * local_transl[parameter_ids[1:-1]] + local_transl[parameter_ids[:-2]],
                     acceleration_weights,
                 )
         boundary_loss = torch.tensor(0.0, device=device)
@@ -840,39 +889,81 @@ def optimize_track(model, observations: dict, args: argparse.Namespace, device):
     segments = support_segments(
         frame_support.detach().cpu().numpy(), max_unobserved_gap
     )
-    for segment_start, segment_end in segments:
-        segment_count = segment_end - segment_start + 1
-        segment_window_size = min(window_size, segment_count)
-        segment_overlap = min(effective_overlap, max(segment_window_size - 1, 0))
-        segment_step = segment_window_size - segment_overlap
-        window_starts = list(range(segment_start, segment_end + 1, segment_step))
-        if window_starts and window_starts[-1] + segment_window_size - 1 < segment_end:
-            window_starts.append(segment_end - segment_window_size + 1)
-        for window_start in window_starts:
-            window_end = min(segment_end + 1, window_start + segment_window_size)
-            window_ids = all_ids[window_start:window_end]
-            boundary = None
-            if window_start > segment_start and segment_overlap > 0:
-                anchor_ids = window_ids[:min(segment_overlap, len(window_ids))]
-                boundary = {
-                    "ids": anchor_ids,
-                    "pose": pose[anchor_ids].detach().clone(),
-                    "orient": orient[anchor_ids].detach().clone(),
-                    "transl": transl[anchor_ids].detach().clone(),
-                }
-            # Adam state must be local to this window. Reusing one optimizer for the
-            # full tensors lets stale momentum move frames that no longer participate
-            # in the current loss, producing large unexplained solution jumps.
-            optimizer = torch.optim.Adam(
-                [pose, orient, transl], lr=args.learning_rate * 0.55
-            )
-            for _ in range(args.pose_iterations):
-                optimizer.zero_grad(set_to_none=True)
-                loss, _, _, _ = objective(window_ids, True, boundary)
-                loss.backward()
-                torch.nn.utils.clip_grad_norm_([pose, orient, transl], 5.0)
-                optimizer.step()
-            limit_parameter_transitions_(pose, orient, transl, window_ids, transition_profile)
+    window_stats = []
+    odd_even = os.environ.get('EGO_BATCH_ODD_EVEN_WINDOWS') == '1'
+    early_stopping = os.environ.get('EGO_BATCH_EARLY_STOPPING') == '1'
+    if odd_even:
+        from batched_mano_windows import fit_segments, observation_cost, temporal_cost, window_model
+        if 2*effective_overlap > window_size:
+            raise ValueError('Odd/even windows require overlap no greater than half their width')
+        simple = (skip_zero and rgb is None and multiview is None and args.w_2d == 0
+                  and getattr(args, 'w_pinch', 0.) == 0 and getattr(args, 'w_contact_tips', 0.) == 0)
+        def window_objective(ids, params):
+            local_pose, local_orient, local_transl = params
+            vertices, joints = window_model(run_model, model, betas, *params)
+            points = sample_observation_points(vertices, joints, marker_indices).unflatten(0,ids.shape)
+            if simple and bool((points.detach().abs() <= 100).all()):
+                loss = args.w_3d*observation_cost(points,target[ids],confidence[ids]*fit_valid[ids])
+                loss = loss+args.w_pose*local_pose.square().mean((1,2))+args.w_shape*betas.square().mean()
+                return loss+temporal_cost(params,transition_profile['temporal_strength'][ids[:,1:]],
+                       (args.w_temporal,args.w_rigid_temporal,args.w_acceleration))
+            verts = vertices.unflatten(0,ids.shape)
+            joints = joints.unflatten(0,ids.shape)
+            return torch.stack([terms_for(v,True,verts[i],joints[i],local_pose[i],
+                                          local_orient[i],local_transl[i],
+                                          torch.arange(len(v),device=v.device))[0] for i,v in enumerate(ids)])
+        window_objective.boundary_weight = getattr(args,'boundary_weight',.10)
+        params = [pose,orient,transl]
+        window_stats = fit_segments(segments,window_size,effective_overlap,params,window_objective,
+                lambda ids: limit_parameter_transitions_(*params,ids,transition_profile),
+                args.pose_iterations,args.learning_rate*.55,early_stopping)
+    else:
+        for segment_start, segment_end in segments:
+            segment_count = segment_end - segment_start + 1
+            segment_window_size = min(window_size, segment_count)
+            segment_overlap = min(effective_overlap, max(segment_window_size - 1, 0))
+            segment_step = segment_window_size - segment_overlap
+            window_starts = list(range(segment_start, segment_end + 1, segment_step))
+            if window_starts and window_starts[-1] + segment_window_size - 1 < segment_end:
+                window_starts.append(segment_end - segment_window_size + 1)
+            for window_start in window_starts:
+                window_end = min(segment_end + 1, window_start + segment_window_size)
+                window_ids = all_ids[window_start:window_end]
+                boundary = None
+                if window_start > segment_start and segment_overlap > 0:
+                    anchor_ids = window_ids[:min(segment_overlap, len(window_ids))]
+                    boundary = {
+                        "ids": anchor_ids,
+                        "pose": pose[anchor_ids].detach().clone(),
+                        "orient": orient[anchor_ids].detach().clone(),
+                        "transl": transl[anchor_ids].detach().clone(),
+                    }
+                # Adam state must be local to this window. Reusing one optimizer for the
+                # full tensors lets stale momentum move frames that no longer participate
+                # in the current loss, producing large unexplained solution jumps.
+                optimizer = torch.optim.Adam(
+                    [pose, orient, transl], lr=args.learning_rate * 0.55
+                )
+                previous_loss = None
+                stable_steps = 0
+                completed = 0
+                for _ in range(args.pose_iterations):
+                    optimizer.zero_grad(set_to_none=True)
+                    loss, _, _, _ = objective(window_ids, True, boundary)
+                    loss.backward()
+                    torch.nn.utils.clip_grad_norm_([pose, orient, transl], 5.0)
+                    optimizer.step()
+                    completed += 1
+                    if early_stopping:
+                        current = float(loss.detach())
+                        stable_steps = (stable_steps+1 if previous_loss is not None and
+                                        abs(current-previous_loss)/max(abs(previous_loss), 1e-8) < 1e-5 else 0)
+                        previous_loss = current
+                        if completed >= 100 and stable_steps >= 50:
+                            break
+                if early_stopping:
+                    window_stats.append(dict(start=window_start,end=window_end,iterations=completed))
+                limit_parameter_transitions_(pose, orient, transl, window_ids, transition_profile)
 
     # Overlapping windows can modify their shared frames after an earlier local
     # clamp. Enforce the trust region once more on each complete motion segment so
@@ -979,6 +1070,8 @@ def optimize_track(model, observations: dict, args: argparse.Namespace, device):
             result["hand_pose_axis_angle"] = expanded_hand_pose.reshape(frame_count, 15, 3).cpu().numpy()
         if full_pose is not None:
             result["full_pose_axis_angle"] = full_pose.reshape(frame_count, 16, 3).cpu().numpy()
+    if odd_even or early_stopping:
+        result["window_iterations"] = window_stats
     return result
 
 
@@ -1098,8 +1191,8 @@ def render_track_video(path: Path, pair_indices: np.ndarray, track_id: int, hand
         writer.release()
 
 
-def main() -> int:
-    args = parse_args()
+def fit_sequence(args, only_slot=None):
+    """Fit disjoint tracks. A spawned worker returns metrics to the sole summary writer."""
     if (args.w_pinch < 0.0 or args.w_contact_tips < 0.0
             or args.pinch_threshold_m <= 0.0 or args.contact_tip_threshold_m <= 0.0):
         raise ValueError("pinch weight must be non-negative and threshold must be positive")
@@ -1170,7 +1263,23 @@ def main() -> int:
     left_valid_key = "left_native_valid" if native_input else "left_rectified_valid"
     right_valid_key = "right_native_valid" if native_input else "right_rectified_valid"
 
-    for track_slot, track_id_value in enumerate(data["track_ids"]):
+    slots = [i for i, value in enumerate(data["track_ids"]) if int(value) in selected_track_ids]
+    if only_slot is not None:
+        slots = [only_slot]
+    elif os.environ.get("EGO_FAST_PARALLEL_HANDS") == "1" and len(slots) == 2:
+        from concurrent.futures import ProcessPoolExecutor
+        import multiprocessing
+        if len({int(data["track_ids"][i]) for i in slots}) != len(slots):
+            raise ValueError("Parallel fit requires unique output track IDs")
+        with ProcessPoolExecutor(max_workers=2, mp_context=multiprocessing.get_context("spawn")) as pool:
+            futures = [pool.submit(fit_sequence, args, slot) for slot in slots]
+            for future in futures:
+                summaries.extend(future.result())
+        slots = []
+
+    for track_slot in slots:
+        track_id_value = data["track_ids"][track_slot]
+        track_started = time.perf_counter()
         track_id = int(track_id_value)
         if track_id not in selected_track_ids:
             continue
@@ -1263,6 +1372,7 @@ def main() -> int:
         if np.count_nonzero(observations["valid"]) < 21:
             continue
         result = optimize_track(model, observations, args, device)
+        windows = result.pop("window_iterations", None)
         rendered_result, rendered_faces = physical_result(
             result, handedness, np.asarray(model.faces)
         )
@@ -1325,7 +1435,15 @@ def main() -> int:
             "right_reprojection_error_p95_px": float(np.percentile(right_errors, 95)),
             "betas": result["betas"].tolist(),
         })
+        if windows is not None:
+            summaries[-1]['window_iterations'] = windows
+            summaries[-1]['mean_window_iterations'] = sum(w['iterations'] for w in windows)/max(1,len(windows))
+        if os.environ.get('EGO_DETERMINISTIC_CONTOUR') == '1':
+            summaries[-1]['elapsed_s'] = time.perf_counter() - track_started
 
+
+    if only_slot is not None:
+        return summaries
     if not summaries:
         raise RuntimeError("no tracks were fitted")
     summary = {
@@ -1360,6 +1478,10 @@ def main() -> int:
     )
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0
+
+
+def main() -> int:
+    return fit_sequence(parse_args())
 
 
 if __name__ == "__main__":

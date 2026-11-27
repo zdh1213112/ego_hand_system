@@ -25,7 +25,37 @@ def blobs(im):
     ys, xs = np.nonzero((dog == cv2.dilate(dog, np.ones((5, 5), np.uint8))) & (dog > 6)); return np.c_[xs, ys].astype(np.float32)
 
 
-def proj(X, rec): return project_native(torch.as_tensor(X[None], dtype=torch.float64), [rec], 1)[0][0].numpy()  # physical camera0 points
+def hand_blobs(image, camera, hands):
+    """Find the same eligible row-major maxima, including at the physical image border."""
+    if image is None:
+        return blobs(None)
+    clouds = []
+    for points in hands:
+        pixels = proj(points, camera)
+        good = pixels[(pixels[:, 0] > 5) & (pixels[:, 1] > 5)
+                      & (pixels[:, 0] < 1915) & (pixels[:, 1] < 1195)]
+        if len(good) >= 8:
+            clouds.append(good)
+    if not clouds:
+        return blobs(None)
+    points = np.concatenate(clouds)
+    height, width = image.shape[:2]
+    lo = np.maximum(0, np.floor(points.min(0) - 35).astype(int))
+    hi = np.minimum([width, height], np.ceil(points.max(0) + 35).astype(int) + 1)
+    if np.any(lo >= hi):
+        return blobs(None)
+    # OpenCV's float Gaussian has radius round(4*sigma); dilation adds two pixels.
+    x0, y0 = np.maximum(0, lo - 18)
+    x1, y1 = np.minimum([width, height], hi + 18)
+    spots = blobs(image[y0:y1, x0:x1]) + np.array([x0, y0], np.float32)
+    return spots[((spots >= lo) & (spots < hi)).all(axis=1)]
+
+
+def proj(X, rec):
+    if os.environ.get('EGO_BATCH_FAST_ALIGNMENT_SOLVER') == '1':
+        from kb_alignment import camera_parameters, project
+        return project(X, camera_parameters(rec))
+    return project_native(torch.as_tensor(X[None], dtype=torch.float64), [rec], 1)[0][0].numpy()  # physical camera0 points
 
 
 def apply(X, p, c): return (X - c) @ Rot.from_rotvec(p[:3]).as_matrix().T + c + p[3:]
@@ -34,7 +64,18 @@ def apply(X, p, c): return (X - c) @ Rot.from_rotvec(p[:3]).as_matrix().T + c + 
 def vote(P, B, radius=30, tol=2.5):
     d = (B[None] - P[:, None]).reshape(-1, 2); d = d[np.linalg.norm(d, axis=1) < radius]
     if not len(d): return None
-    sc = np.array([(np.linalg.norm(B[None] - (P + o)[:, None], axis=-1).min(1) < tol).sum() for o in d]); b = sc.argmax()
+    if os.environ.get('EGO_FAST_IMAGE_ALIGNMENT') == '1':
+        # Restrict scratch size while preserving offset order, float dtype and ties.
+        size = max(1, min(64, 65536 // (len(P) * len(B))))
+        counts = []
+        for start in range(0, len(d), size):
+            shifted = P[None, :, :] + d[start:start + size, None, :]
+            distances = np.linalg.norm(B[None, None, :, :] - shifted[:, :, None, :], axis=-1)
+            counts.append((distances.min(axis=2) < tol).sum(axis=1))
+        sc = np.concatenate(counts)
+    else:
+        sc = np.array([(np.linalg.norm(B[None] - (P + o)[:, None], axis=-1).min(1) < tol).sum() for o in d])
+    b = sc.argmax()
     far = sc[np.linalg.norm(d - d[b], axis=1) > 6]; return d[b], int(sc[b]), int(far.max()) if len(far) else 0
 
 
@@ -43,6 +84,10 @@ def match(P, B, tol):
 
 
 def solve(views, c):
+    if os.environ.get('EGO_BATCH_FAST_ALIGNMENT_SOLVER') == '1':
+        from kb_alignment import RigidResidual
+        residual = RigidResidual(views, c)
+        return least_squares(residual, np.zeros(6), jac=residual.jac, loss='soft_l1', f_scale=2.).x
     def f(p): return np.r_[np.concatenate([(proj(apply(v['X'], p, c), v['rec']) - v['uv']).ravel() for v in views]), p[:3] / .02, p[3:] / .02]
     return least_squares(f, np.zeros(6), loss='soft_l1', f_scale=2.).x
 
@@ -54,7 +99,7 @@ def _worker_init():
     cv2.setNumThreads(1); torch.set_num_threads(1)
 
 
-def detect(video, items):
+def detect(video, items, camera=None, hands=None):
     """Marker blobs for [(sync, frame_index), ...] of one camera, read in frame order."""
     cap = cv2.VideoCapture(str(video)); pos = -1; out = {}
     for s, fi in items:
@@ -63,7 +108,8 @@ def detect(video, items):
             ok, im = cap.read()
         else:
             cap.set(cv2.CAP_PROP_POS_FRAMES, fi); ok, im = cap.read()
-        pos = fi; out[s] = blobs(im if ok else None)
+        pos = fi
+        out[s] = hand_blobs(im if ok else None, camera, hands[s]) if hands is not None else blobs(im if ok else None)
     cap.release(); return out
 
 
@@ -119,13 +165,21 @@ def main():
     c0 = load_context(a.context); frames = list(csv.DictReader((c0['dataset'] / 'multiview_frames.csv').open())); cams = {}
     for r in recs: cams.setdefault(r['camera'], r)
     syncs = sorted({s for _, s in phys}); workers = max(1, a.workers); per_cam = max(1, workers // max(1, len(cams)))
+    if os.environ.get('EGO_FAST_WORKERS') == '1':
+        per_cam = 1  # Preserve the original workers=2 decode and seek sequence.
     ctx = multiprocessing.get_context('spawn'); cache = {}
     with ProcessPoolExecutor(max_workers=workers, mp_context=ctx, initializer=_worker_init) as pool:
         futures = []
         for cam in sorted(cams):
             items = [(s, int(frames[s][f'{cam}_frame_index'])) for s in syncs]; items.sort(key=lambda x: x[1])
             for part in np.array_split(np.arange(len(items)), per_cam):
-                if len(part): futures.append((cam, pool.submit(detect, c0['dataset'] / 'cameras' / cam / 'video.mp4', [items[k] for k in part])))
+                if len(part):
+                    batch = [items[k] for k in part]
+                    hands = None
+                    if os.environ.get('EGO_FAST_IMAGE_ALIGNMENT') == '1':
+                        hands = {s: [phys[side, s] for side in (0, 1) if (side, s) in phys] for s, _ in batch}
+                    futures.append((cam, pool.submit(detect, c0['dataset'] / 'cameras' / cam / 'video.mp4',
+                                                     batch, cams[cam], hands)))
         for cam, f in futures:
             for s, b in f.result().items(): cache[(cam, s)] = b
         jobs = []

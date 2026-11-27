@@ -115,21 +115,22 @@ def build(root, dst, final, cfg):
     if train_ids & val_ids or train_ids | val_ids != {r["index"] for r in index}:
         raise ValueError("Incomplete or overlapping source splits")
     fit, selected = corrections(root, review, train, index, cfg)
-    unsupported = set()
-    target = load(root / "review/dataset_targets.json")
-    if any(target[h]["failed_19"] for h in ("left", "right")):
-        from recordings.anatomy_audit import run
-
-        run(root, review)
-        for side, hand in enumerate(("left", "right")):
-            for issue in load(review / "unsupported_exposures.json")["hands"][hand]:
-                unsupported.add((issue["sync"], side))
+    from recordings.anatomy_audit import export_issues
+    unsupported = export_issues(root, review, fit, selected)
     accepted, changed, removed = [], [], []
     positions = {"train": [], "val": []}
     by_image = defaultdict(list)
     sides, cameras = Counter(), Counter()
     for original in index:
         row = original.copy()
+        if os.environ.get("EGO_DETERMINISTIC_CONTOUR") == "1":
+            # These provenance fields point back into this run. Preserve the
+            # exact referenced files across relocation, as for image and label.
+            for field in ("source_image", "source_optimized_fit"):
+                value = row.get(field)
+                if value and Path(value).is_absolute() and Path(value).is_relative_to(root):
+                    row[field] = os.path.relpath(value, final)
+
         train_sample = row["index"] in train_ids
         time, side = row["sync_index"], row["side"]
         if train_sample and (time, side) in unsupported:
@@ -140,6 +141,7 @@ def build(root, dst, final, cfg):
                     camera=row["camera"],
                     index=row["index"],
                     reason="unsupported_anatomy",
+                    **({"decisions": unsupported[time, side]["decisions"]} if "decisions" in unsupported[time, side] else {}),
                 )
             )
             continue
@@ -235,7 +237,7 @@ def build(root, dst, final, cfg):
         source_target_sha256=digest(root / "review/dataset_targets.json"),
         corrected_poses=len(selected),
         corrected_labels=len(changed),
-        excluded_train_views=len(removed),
+        excluded_train_views=sum(row["index"] in train_ids for row in removed),
         train=len(positions["train"]),
         val=len(positions["val"]),
         video=video,
@@ -245,8 +247,9 @@ def build(root, dst, final, cfg):
     write_json(
         review / "dataset_signoff.json", dict(approved=False, sha256=digest(review / "dataset_targets.json"))
     )
+    removed_note = f"剔除训练样本 {proof['excluded_train_views']} 份"
     (review / "DATASET_REVIEW.md").write_text(
-        f"# {root.name} v4 标签\n\n训练 {proof['train']} 份，验证 {proof['val']} 份。右小指修正 {len(changed)} 份，剔除训练样本 {len(removed)} 份。视频从最终训练格式 NPY 绘制，覆盖相机 0 的原始时间轴。\n\n[整段视频](camera0_full.mp4) · [逐步校验](dataset_targets.json) · [训练读取检查](../loader_check.json)\n"
+        f"# {root.name} v4 标签\n\n训练 {proof['train']} 份，验证 {proof['val']} 份。右小指修正 {len(changed)} 份，{removed_note}。视频从最终训练格式 NPY 绘制，覆盖相机 0 的原始时间轴。\n\n[整段视频](camera0_full.mp4) · [逐步校验](dataset_targets.json) · [训练读取检查](../loader_check.json)\n"
     )
     print(json.dumps({k: v for k, v in proof.items() if k != "files"}), flush=True)
 
@@ -301,7 +304,11 @@ def publish(dataset, proof):
 
 def main(root, dest, requested_publish=False, settings=None):
     import yaml
-    cfg = (load(settings)["effective_parameters"] if settings else yaml.safe_load((PIPE/"defaults.yaml").read_text()))["v4"]
+    from recordings import gate
+    params=load(settings)["effective_parameters"] if settings else yaml.safe_load((PIPE/"defaults.yaml").read_text())
+    policy=gate.resolve(params)
+    os.environ.update(gate.environment(policy,os.environ))
+    cfg = params["v4"]
     root, dest = root.resolve(strict=True), dest.resolve()
     with (dest.parent / ".v4.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

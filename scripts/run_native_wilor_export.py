@@ -52,6 +52,8 @@ def main():
     (output / 'input_config.json').write_text(json.dumps(config, indent=2) + '\n')
     environment = dict(os.environ, PYTHONNOUSERSITE='1', PYTHONDONTWRITEBYTECODE='1')
     environment.pop('PYTHONPATH', None)
+    if environment.get('EGO_DETERMINISTIC_CONTOUR') == '1':
+        environment['PYTHONPATH'] = environment['EGO_DETERMINISTIC_SITE']
     commands = []
 
     def run(stage, script, arguments):

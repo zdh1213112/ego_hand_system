@@ -75,6 +75,8 @@ def main():
         cmd=[sys.executable,'-B',str(PROJECT/'scripts'/script),*map(str,args)];entry={'stage':name,'command':cmd,'returncode':None};commands.append(entry)
         (out/'commands.json').write_text(json.dumps(commands,indent=2));print(name,flush=True)
         env=dict(os.environ,PYTHONNOUSERSITE='1');env.pop('PYTHONPATH',None)
+        if env.get('EGO_DETERMINISTIC_CONTOUR') == '1':
+            env['PYTHONPATH'] = env['EGO_DETERMINISTIC_SITE']
         with (out/'logs'/f'{name}.log').open('w') as f:r=subprocess.run(cmd,stdout=f,stderr=subprocess.STDOUT,env=env)
         entry['returncode']=r.returncode;(out/'commands.json').write_text(json.dumps(commands,indent=2))
         if r.returncode:raise RuntimeError(f'{name} failed; see {out/"logs"/(name+".log")}')

@@ -18,6 +18,8 @@ def main():
    if not Path(context[key]).exists():raise FileNotFoundError(context[key])
   out.mkdir(parents=True);(out/'logs').mkdir();(out/'context.json').write_text(json.dumps(context,indent=2));(out/'optimization_config.json').write_text(json.dumps(cfg,indent=2))
  context_args=['--context',out/'context.json'];commands=[];env=dict(os.environ,PYTHONNOUSERSITE='1');env.pop('PYTHONPATH',None)
+ if env.get('EGO_DETERMINISTIC_CONTOUR') == '1':
+     env['PYTHONPATH'] = env['EGO_DETERMINISTIC_SITE']
  def run(name,script,*arguments):
   cmd=[sys.executable,'-B',str(script),*map(str,arguments)];entry=dict(stage=name,command=cmd,returncode=None);commands.append(entry)
   if a.dry_run:print(json.dumps(entry));return

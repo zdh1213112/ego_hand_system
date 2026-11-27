@@ -3,6 +3,7 @@
 import case_settings as case
 
 import json
+import os
 
 import queue
 
@@ -194,7 +195,30 @@ def run(group, h, check_only=False, tips_only=False, *, study=HERE):
                 [score.unsqueeze(2), *[v.reshape(n, k, -1) for v in parts]], dim=2
             )
 
-        def worker(i):
+        def evaluate(requests):
+            ii = np.array([r[0] for r in requests])
+            xx = fit.tensor(np.stack([r[1] for r in requests]))
+            vals = features(ii, torch.cat((xx[:, None], xx[:, None] + dirs,
+                                           xx[:, None] - dirs), 1),
+                            fit.tensor([r[2] for r in requests])).cpu().numpy().astype(float)
+            jac = ((vals[:, 1:count+1] - vals[:, count+1:]) / (2 * eps)).transpose(0, 2, 1)
+            evaluated = []
+            for k, i in enumerate(ii):
+                keep = np.r_[np.ones(vals.shape[2] - 60, bool), visible_mask[i]]
+                evaluated.append((vals[k, 0, keep], jac[k][keep]))
+            return evaluated
+
+        def queued(i, key, relaxed):
+            event = threading.Event()
+            response = []
+            jobs.put((i, key, relaxed, event, response))
+            event.wait()
+            return response[0]
+
+        def direct(i, key, relaxed):
+            return evaluate([(i, key, relaxed)])[0]
+
+        def worker(i, evaluate_one):
             seed = q[i].cpu().numpy()
             x0 = seed[active].astype(float)
             l = np.r_[lo, seed[45:48] - 3.3][active]
@@ -204,11 +228,7 @@ def run(group, h, check_only=False, tips_only=False, *, study=HERE):
 
                 @lru_cache(maxsize=20)
                 def state(key):
-                    event = threading.Event()
-                    response = []
-                    jobs.put((i, np.asarray(key), relaxed, event, response))
-                    event.wait()
-                    val, jac = response[0]
+                    val, jac = evaluate_one(i, np.asarray(key), relaxed)
                     if val[1:].min() >= -0.0015 and val[0] < best[0]:
                         best[:] = [val[0], np.array(key)]
                     return val, jac
@@ -234,8 +254,19 @@ def run(group, h, check_only=False, tips_only=False, *, study=HERE):
                 x0 = np.clip(out.x, l, u)
             return None, None
 
+        def store_result(i, outcome):
+            sol, relaxed = outcome
+            if sol is not None:
+                result[i, active] = fit.tensor(sol)
+            results[str(int(fit.ts[i]))] = dict(solved=sol is not None, relaxed=relaxed)
+
+        if os.environ.get('EGO_DETERMINISTIC_CONTOUR') == '1':
+            for i in sorted(indices):
+                store_result(i, worker(int(i), direct))
+            return
+
         with ThreadPoolExecutor(max_workers=len(indices)) as pool:
-            futures = {i: pool.submit(worker, int(i)) for i in indices}
+            futures = {i: pool.submit(worker, int(i), queued) for i in indices}
             while not all(f.done() for f in futures.values()):
                 try:
                     items = [jobs.get(timeout=0.01)]
@@ -249,35 +280,12 @@ def run(group, h, check_only=False, tips_only=False, *, study=HERE):
                         )
                     except queue.Empty:
                         break
-                ii = np.array([r[0] for r in items])
-                xx = fit.tensor(np.stack([r[1] for r in items]))
-                vals = (
-                    features(
-                        ii,
-                        torch.cat(
-                            (xx[:, None], xx[:, None] + dirs, xx[:, None] - dirs), 1
-                        ),
-                        fit.tensor([r[2] for r in items]),
-                    )
-                    .cpu()
-                    .numpy()
-                    .astype(float)
-                )
-                jac = (
-                    (vals[:, 1 : count + 1] - vals[:, count + 1 :]) / (2 * eps)
-                ).transpose(0, 2, 1)
-                for k, (i, _, _, event, response) in enumerate(items):
-                    # Constant constraints for unobserved camera/joint pairs do not enter the QP.
-                    keep = np.r_[np.ones(vals.shape[2] - 60, bool), visible_mask[i]]
-                    response.append((vals[k, 0, keep], jac[k][keep]))
+                for request, answer in zip(items, evaluate(items)):
+                    event, response = request[3:]
+                    response.append(answer)
                     event.set()
-            for i, f in futures.items():
-                sol, relaxed = f.result()
-                if sol is not None:
-                    result[i, active] = fit.tensor(sol)
-                results[str(int(fit.ts[i]))] = dict(
-                    solved=sol is not None, relaxed=relaxed
-                )
+            for i, future in futures.items():
+                store_result(i, future.result())
 
     visible_mask = has.cpu().numpy().reshape(len(q), -1)
     count = sum(map(len, ids_by_digits.values()))

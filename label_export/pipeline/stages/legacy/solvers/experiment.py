@@ -126,21 +126,11 @@ class Fit:
                 j, m, *_ = self.kin.evaluate(self.start[sl])
                 torch.testing.assert_close(j, t(z["joints"][sl]) * 1000, atol=0.003, rtol=0)
                 torch.testing.assert_close(m, t(z["predicted24"][sl, 3:]) * 1000, atol=0.003, rtol=0)
-        with np.load(case.assets / "wilor_pose2906.npz") as ref:
-            selection = ref["selection"]
-            samples = t(ref["local_rotvec"][selection[:, 3] == HANDS.index(hand)])
-            reference_recording = REFERENCE
-            source_names = json.loads((case.assets / "prior_recordings.json").read_text())
-            same_ref = (selection[:, 3] == HANDS.index(hand)) & (
-                selection[:, 0] == source_names.index(reference_recording)
-            )
-            cmc_samples = t(ref["local_rotvec"][same_ref])
-        self.mean = samples.mean(0)
-        cov = torch.cov(samples.T)
-        cov = (
-            0.95 * cov + 0.05 * cov.diag().diag() + np.deg2rad(2.0) ** 2 * torch.eye(45, device=self.dev)
+        from pose_prior import load_prior
+        reference_recording = REFERENCE
+        self.mean, self.white, cmc_samples, prior_count = load_prior(
+            case.params["pose_prior"], hand, case.assets, case.ego / "models/mano", REFERENCE, t
         )
-        self.white = torch.linalg.inv(torch.linalg.cholesky(cov)).T
         local = components(cmc_samples - self.model.hand_mean, self.model, self.axes)
         quant = torch.quantile(local, local.new_tensor([0.01, 0.99]), dim=0)
         lo, hi = [t(x) for x in limits(group, hand)]
@@ -178,7 +168,7 @@ class Fit:
                 cmc_reference=reference_recording,
                 cmc_local_poses=len(cmc_samples),
                 cmc_geometric_camera_observations=reference["n"],
-                prior_samples=len(samples),
+                prior_samples=prior_count,
                 covariance="95% full empirical covariance + 5% diagonal + (2 degrees)^2 I on local rotvec radians",
             ),
         )

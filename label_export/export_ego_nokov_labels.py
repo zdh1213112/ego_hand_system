@@ -118,6 +118,8 @@ def main():
     processed = out/'processed';dataset = processed/'ego/normalized_multiview'
     alignment = out/'fourview_alignment';base = out/'baseline';joint = out/'joint'
     env = os.environ.copy();env.pop('PYTHONPATH', None);env['PYTHONNOUSERSITE'] = '1'
+    if env.get('EGO_DETERMINISTIC_CONTOUR') == '1':
+        env['PYTHONPATH'] = env['EGO_DETERMINISTIC_SITE']
     commands = []
     done_path = out/'completed_stages.json'
     done = set(json.loads(done_path.read_text())) if a.resume and done_path.is_file() else set()

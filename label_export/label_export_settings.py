@@ -52,7 +52,7 @@ def merge(base, overrides, prefix=''):
     return result, changes
 
 
-def provenance(repo, cfg, name, hands, weights, observation, seed, placement, single):
+def provenance(repo, cfg, name, hands, weights, observation, seed, placement, single, deterministic_contour=None, physical_gate=False, prior_config=None):
     pipe=repo/'label_export/pipeline'
     default_path=pipe/'defaults.yaml'
     defaults=yaml.safe_load(default_path.read_text())
@@ -64,8 +64,22 @@ def provenance(repo, cfg, name, hands, weights, observation, seed, placement, si
         raise ValueError('overrides accepts parameters, single_hand, and runtime')
     per_rec=defaults.get('legacy_recording_overrides',{}).get(name,{})
     effective,_=merge(defaults,per_rec)
-    editable={k:v for k,v in effective.items() if k not in ('fit_method','legacy_recording_overrides','native_tool_roots','training_mano_directory','holdout_by_time')}
+    editable={k:v for k,v in effective.items() if k not in ('fit_method','gate_holdout_policy','wilor_gate','optical_holdout_camera','holdout_in_image_alignment','batched_window_fit','legacy_recording_overrides','native_tool_roots','training_mano_directory','holdout_by_time')}
     params,delta=merge(editable,overrides.get('parameters',{}),'parameters')
+    if deterministic_contour is not None:
+        if type(deterministic_contour) is not bool:
+            raise ValueError('deterministic_contour must be boolean')
+        if 'deterministic_contour' in overrides.get('parameters', {}) and params['deterministic_contour'] != deterministic_contour:
+            raise ValueError('Conflicting deterministic_contour settings')
+        params['deterministic_contour'] = deterministic_contour
+        if deterministic_contour:
+            delta['parameters.deterministic_contour'] = {'signed':False, 'effective':True}
+    from recordings import pose_settings
+    prior = pose_settings.resolve({**(prior_config or {}), "parameters": overrides.get("parameters", {})}, params)
+    for key, value in prior.items():
+        if value != effective[key]:
+            delta[f"parameters.{key}"] = {"signed": effective[key], "effective": value}
+    params.update(prior)
     changes.update(delta)
     effective.update(params)
     signed_single=baseline['single_hand_config']
@@ -100,11 +114,14 @@ def provenance(repo, cfg, name, hands, weights, observation, seed, placement, si
             if path.suffix in ('.py','.cpp','.sh') and path.is_file() and not path.is_symlink():
                 manifests[str(path.relative_to(repo.parent))]=sha(path)
     payload=json.dumps(manifests,sort_keys=True,separators=(',',':')).encode()
-    active=len(hands)==2 and observation is None
-    model_files={k:dict(path=str(p),sha256=sha(p) if p.is_file() else None,used=active) for k,p in weights.items()}
+    active=len(hands)==2 and observation is None and not physical_gate
+    model_files={k:dict(path=str(p),sha256=sha(p) if not physical_gate and p.is_file() else None,used=active) for k,p in weights.items()}
+    prior_assets = []
+    if len(hands) == 2 and prior["pose_prior"] == "mano_pca":
+        prior_assets = [repo / "models/mano/MANO_LEFT.pkl", pipe / "assets/thumb_cmc_reference_poses.npz"]
     return dict(defaults=dict(path=str(default_path),sha256=sha(default_path),values=defaults),
                 effective_parameters=effective,single_hand_parameters=temporal,runtime_parameters=runtime,
                 signed_parameter_differences=changes,observation_weights=model_files,
                 external_observation_sha256=sha(observation) if observation else None,
-                asset_sha256={str(p):sha(p) for p in (seed,placement,single,repo/'models/mano/MANO_RIGHT.pkl')},
+                asset_sha256={str(p):sha(p) for p in (seed,placement,single,repo/'models/mano/MANO_RIGHT.pkl',*prior_assets)},
                 code_sha256=hashlib.sha256(payload).hexdigest(),code_files=manifests)

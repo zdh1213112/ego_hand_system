@@ -105,6 +105,10 @@ def measure(uv, cams):
 def prepare(group, hand):
     dest = ROOT / group
     dest.mkdir(exist_ok=True)
+    from recordings.gate import physical_gate
+    if physical_gate():
+        from recordings.physical_evidence import prepare as physical_prepare
+        return physical_prepare(group, hand, dest)
     side = HANDS.index(hand)
     _, cams, rt, frames = geometry(group)
     sync = np.array(sorted(frames))

@@ -54,8 +54,9 @@ def main():
         if case.config.get('reviewed_fast_clips') is not None:clips=case.config['reviewed_fast_clips']
         save(motion/'fast_clips.json',{g:clips})
         for clip in clips:
-            with np.load(out.parent/'fast_wilor.npz') as z:covered=set(z['times'])
-            if not set(clip['frames'])<=covered:raise ValueError('同曝光 WiLoR 观测缺少快速片段，需单独确认推理。')
+            if case.config.get('wilor_gate') != 'sdk_and_optics':
+                with np.load(out.parent/'fast_wilor.npz') as z:covered=set(z['times'])
+                if not set(clip['frames'])<=covered:raise ValueError('同曝光 WiLoR 观测缺少快速片段，需单独确认推理。')
             fast_pinky.fit(clip)
     elif args.phase=='pivot':
         extra=int(case.config.get('wrist_candidate_samples',28))

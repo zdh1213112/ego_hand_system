@@ -23,6 +23,31 @@ def load(directory):
     return [np.load(directory / f'{h}_pilot.npz') if (directory / f'{h}_pilot.npz').is_file() else None for h in HANDS]
 
 
+def boundary_vertices(uv, faces, shape, wrist, axis, *, local=False):
+    height, width = shape
+    triangles = np.rint(uv[faces]).astype(np.int32)
+    idx = np.rint(uv).astype(int)
+    inside = (idx[:, 0] >= 0) & (idx[:, 0] < width) & (idx[:, 1] >= 0) & (idx[:, 1] < height)
+    ids = np.flatnonzero(inside)
+    x0, y0, x1, y1 = 0, 0, width, height
+    if local and len(triangles) and np.isfinite(uv).all() and np.abs(uv).max() < 2**29:
+        if not len(ids):
+            return ids
+        # Include isolated vertices queried below as well as all triangle edges.
+        # Five pixels cover the gradient radius and the < 2.5 chamfer neighborhood.
+        x0, y0 = np.maximum(0, idx.min(axis=0) - 5)
+        x1, y1 = np.minimum([width, height], idx.max(axis=0) + 6)
+        triangles = triangles - np.asarray([x0, y0], dtype=np.int32)
+    mask = np.zeros((y1-y0, x1-x0), np.uint8)
+    for triangle in triangles:
+        cv2.fillConvexPoly(mask, triangle, 1)
+    edge = cv2.morphologyEx(mask, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
+    distance = cv2.distanceTransform(1-edge, cv2.DIST_L2, 3)
+    close = distance[idx[ids, 1]-y0, idx[ids, 0]-x0] < 2.5
+    distal = (uv[ids] - wrist) @ axis / max(np.linalg.norm(axis), 1e-9) > 8
+    return ids[close & distal]
+
+
 def chunk(cam, syncs, a):
     """Process one camera over an ordered list of syncs; returns (records, rejected) in sync/side order."""
     cv2.setNumThreads(1)
@@ -56,11 +81,8 @@ def chunk(cam, syncs, a):
             axis = j[[5, 9, 13, 17]].mean(0) - j[0]; obs, why = ic.segment(image, seed, other, j[0], axis)
             if obs is None: rejected.append(dict(camera=cam, sync=sync, side=side, reason=why)); continue
             uv, _ = proj(z['vertices'][i], side)
-            mm = np.zeros(image.shape[:2], np.uint8)  # full triangle raster keeps the gaps between fingers
-            for tri in np.rint(uv[z['faces']]).astype(np.int32): cv2.fillConvexPoly(mm, tri, 1)
-            edge = cv2.morphologyEx(mm, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8)); distance = cv2.distanceTransform(1 - edge, cv2.DIST_L2, 3)
-            idx = np.rint(uv).astype(int); inside = (idx[:, 0] >= 0) & (idx[:, 0] < image.shape[1]) & (idx[:, 1] >= 0) & (idx[:, 1] < image.shape[0])
-            ids = np.flatnonzero(inside); ids = ids[(distance[idx[ids, 1], idx[ids, 0]] < 2.5) & ((uv[ids] - j[0]) @ axis / max(np.linalg.norm(axis), 1e-9) > 8)]
+            ids = boundary_vertices(uv, z['faces'], image.shape[:2], j[0], axis,
+                                    local=os.environ.get('EGO_FAST_LOCAL_CONTOURS') == '1')
             if len(ids) < 25: rejected.append(dict(camera=cam, sync=sync, side=side, reason='insufficient_mesh_boundary')); continue
             stem = f'{cam}_{sync:06d}'
             if not written: cv2.imwrite(str(a.output / 'images' / f'{stem}.jpg'), image, [cv2.IMWRITE_JPEG_QUALITY, 97]); written = True
@@ -86,6 +108,8 @@ def main():
     if not any(z is not None for z in sample): raise ValueError('sample has no hand')
     syncs = sorted(set().union(*[set(int(f) for f in z['pair_indices']) for z in sample if z is not None]))
     per_cam = max(1, a.workers // 4); jobs = []
+    if os.environ.get('EGO_FAST_WORKERS') == '1':
+        per_cam = 1  # Workers may change, video seek boundaries must not.
     for cam in [f'camera{i}' for i in range(4)]:
         for part in np.array_split(np.asarray(syncs), per_cam):
             if len(part): jobs.append((cam, [int(s) for s in part]))

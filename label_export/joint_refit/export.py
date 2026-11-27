@@ -19,6 +19,8 @@ def main():
     def run(name, script, *args):
         command = [sys.executable, '-B', str(script), *map(str, args)]; row = dict(stage=name, command=command, returncode=None); commands.append(row); print(name, flush=True)
         env = dict(os.environ, PYTHONNOUSERSITE='1'); env.pop('PYTHONPATH', None)
+        if env.get('EGO_DETERMINISTIC_CONTOUR') == '1':
+            env['PYTHONPATH'] = env['EGO_DETERMINISTIC_SITE']
         with (output / 'logs' / f'{name}.log').open('w') as f: row['returncode'] = subprocess.run(command, stdout=f, stderr=subprocess.STDOUT, env=env).returncode
         (output / 'commands.json').write_text(json.dumps(commands, indent=2))
         if row['returncode']: raise RuntimeError(f'{name} failed: {output / "logs" / (name + ".log")}')

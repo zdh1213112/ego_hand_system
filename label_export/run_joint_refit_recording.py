@@ -37,6 +37,7 @@ def main():
     ap.add_argument('--device', choices=['cpu', 'cuda'], default='cuda')
     ap.add_argument('--resume', action='store_true', help='reuse stages whose output already exists')
     ap.add_argument('--workers', type=int, default=min(16, os.cpu_count() or 4), help='CPU processes for video stages')
+    ap.add_argument('--stop-after-dense-align', action='store_true', help='Return aligned observations to the internal seed caller')
     a = ap.parse_args()
     if a.preserve_visible_contours and not a.bounded_articulation:
         ap.error('preserve-visible-contours requires bounded-articulation')
@@ -67,6 +68,8 @@ def main():
         context['fit_options'] = options
     (a.output / 'context.json').write_text(json.dumps(context, indent=2) + '\n')
     env = dict(os.environ, PYTHONNOUSERSITE='1'); env.pop('PYTHONPATH', None)
+    if env.get('EGO_DETERMINISTIC_CONTOUR') == '1':
+        env['PYTHONPATH'] = env['EGO_DETERMINISTIC_SITE']
     commands = []
 
     def run(name, script, *args, clean='output'):
@@ -87,6 +90,8 @@ def main():
         (a.output / 'commands.json').write_text(json.dumps(commands, indent=2) + '\n')
         with (a.output / 'logs' / f'{name}.log').open('w') as log:
             row['returncode'] = subprocess.run(command, env=env, stdout=log, stderr=subprocess.STDOUT).returncode
+        if env.get('EGO_DETERMINISTIC_CONTOUR') == '1':
+            row['elapsed_s'] = time.monotonic() - start
         (a.output / 'commands.json').write_text(json.dumps(commands, indent=2) + '\n')
         if row['returncode']:
             raise RuntimeError(f'{name} failed; see {a.output / "logs" / (name + ".log")}')
@@ -120,6 +125,8 @@ def main():
         '--anat-weight', .01, '--normal-min', -.002, '--final-silhouette', '--root-offset', 'free', '--wrist-marker-weight', 0, *joint_args)
     run('dense_source', CODE / 'build_dense_source.py', '--context', a.output / 'context.json', '--calibrated', a.output / 'fit/final', '--skeleton', a.output / 'skeleton/aligned_skeleton.npz', '--output', a.output / 'dense/source')
     run('dense_align', CODE / 'image_alignment.py', '--context', a.output / 'context.json', '--selection', a.output / 'selection/selection.json', '--source', a.output / 'dense/source', '--skeleton', a.output / 'skeleton/aligned_skeleton.npz', '--output', a.output / 'dense/aligned', '--workers', a.workers)
+    if a.stop_after_dense_align:
+        return
     dense_args = list(joint_args)
     if a.min_markers_per_finger:
         dense_args += ['--min-markers-per-finger', a.min_markers_per_finger]

@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np,torch
 ROOT=Path(__file__).resolve().parents[4];sys.path.insert(0,str(ROOT/'label_export/pipeline/calibration/personal_hand_calibration'))
 from run import PROJECT,import_mano,run_model,regions_for,discrete,stats
+from fit_mano_sequence import median_values
 from context import load_context
 from refine_contours import project
 from calibration_profile import placement_signature, file_sha256
@@ -28,7 +29,9 @@ def main():
   # Retain calibration and noncalibration frames in a single stable order.
   beta0=to(base['betas']);o0=to(base['global_orient'][ids]);p0=to(base['hand_pose_pca'][ids]);t0=to(base['translation'][ids]);target=to(z['target24']);n=len(pairs)
   with torch.no_grad():v0,j0,_=run_model(model,beta0[None].expand(n,-1),o0,p0,t0)
-  regions=regions_for(model,beta0,placement,hand,run_model);faceids,bary=discrete(v0[cal].cpu().numpy(),fn,z['target24'][cal,3:],regions);fi=torch.tensor(faceids,device=device);R0=batch_rodrigues(o0);wr0=torch.median(torch.einsum('fji,fkj->fki',R0[cal],target[cal,:3]-j0[cal,:1]),dim=0).values
+  regions=regions_for(model,beta0,placement,hand,run_model);faceids,bary=discrete(v0[cal].cpu().numpy(),fn,z['target24'][cal,3:],regions);fi=torch.tensor(faceids,device=device);R0=batch_rodrigues(o0)
+  wrist_samples=torch.einsum('fji,fkj->fki',R0[cal],target[cal,:3]-j0[cal,:1])
+  wr0=median_values(wrist_samples,dim=0)
   logits=torch.nn.Parameter(to(np.log(bary)));offset=torch.nn.Parameter(torch.zeros(21,device=device));wr=torch.nn.Parameter(wr0.clone());db=torch.nn.Parameter(torch.zeros_like(beta0));dp=torch.nn.Parameter(torch.zeros_like(p0));do=torch.nn.Parameter(torch.zeros_like(o0));dt=torch.nn.Parameter(torch.zeros_like(t0));weights=to([.2]*3+[1]*21)
   def geometry():return run_model(model,(beta0+db)[None].expand(n,-1),o0+do,p0+dp,t0+dt)[:2]
   def markers(v,j):

@@ -1,4 +1,10 @@
 fit_method: legacy
+wilor_gate: wilor_v2
+gate_holdout_policy: none
+optical_holdout_camera: null
+holdout_in_image_alignment: true
+deterministic_contour: false
+batched_window_fit: false
 sample_stride: 4                # run_joint_refit_recording.py, 005 calibration in pipeline section 2
 joint_limit_weight: 0.05        # cohort.py:62, round 1
 min_markers_per_finger: 3       # cohort.py:89, round 1
@@ -7,6 +13,7 @@ tip_cap_mm: 3.5                 # fit_recording.py, soft35 round 2
 conflict_tip_cap_mm: 5.0        # experiment.py:403, anatomy rounds
 mount_bounds_mm: [-2, 8]        # rounds.py, wide3 round 5
 thumb_mount_bounds_mm: [-4, 10] # fit_wide.py, wide3 round 5
+pose_prior: wilor_pose2906
 prior_weight: {left: 0.03, right: 0.3}  # anatomy_mounts/rounds.py WEIGHTS
 mcp_out_mm: {left: 1.5, right: 3.0}     # fit_outward.py:35, round 7
 legacy_recording_overrides: {group_009: {mcp_out_mm: {right: 1.8}}}  # round 7 signed right-hand exception

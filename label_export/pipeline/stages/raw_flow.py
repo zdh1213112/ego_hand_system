@@ -12,6 +12,10 @@ STAGE=Path(__file__).with_name('legacy')
 def case_file(cfg,root):
     path=root/'records/raw_case.json'
     data=dict(cfg,recording_output=str(root))
+    if cfg.get('wilor_gate') == 'sdk_and_optics':
+        data['wilor_observations'] = {}
+        write_json(path, data)
+        return path
     native=Path(cfg['native_wilor'])
     if not native.is_absolute():native=EGO.parent/native
     sources=cfg.get('wilor_observations',{})

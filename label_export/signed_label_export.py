@@ -20,9 +20,15 @@ def run(args, profile, resolve_sources):
     sys.path.insert(0, str(PIPE))
     from export_glove_labels import save as write_json
 
+    from recordings import gate
+    policy = gate.resolve(profile)
+    physical = policy["wilor_gate"] == "sdk_and_optics"
+    if physical and args.wilor_observations:
+        raise ValueError("sdk_and_optics does not accept --wilor-observations")
     cfg = profile["label_pipeline"]
     if (
-        set(profile) != {"schema_version", "label_pipeline"}
+        set(profile) - set(gate.OPTIONS) - {"deterministic_contour", "fast_exact_pipeline", "fast_exact", "batched_window_fit", "batched_fit", "pose_prior", "prior_weight"} != {"schema_version", "label_pipeline"}
+        or ("deterministic_contour" in profile and type(profile["deterministic_contour"]) is not bool)
         or profile["schema_version"] != 1
         or not isinstance(cfg, dict)
         or (set(cfg) - {"overrides"})
@@ -79,7 +85,7 @@ def run(args, profile, resolve_sources):
     weights = {k: workspace_path(REPO, v).resolve() for k, v in weights.items()}
     if mode == "adaptive_wrist_v4":
         (REPO / "models/mano/MANO_RIGHT.pkl").resolve(strict=True)
-        if not obs:
+        if not obs and not physical:
             for path in weights.values():
                 path.resolve(strict=True)
     settings = dict(
@@ -93,8 +99,46 @@ def run(args, profile, resolve_sources):
         observation_source=str(obs) if obs else None,
         single_hand_config=json.loads(single_config.read_text()),
     )
-    actual = provenance(REPO,cfg,name,hands,weights,obs,seed,placement,single_config)
-    settings.update(actual)
+    if len(hands) == 1 and (physical or policy["optical_holdout_camera"]):
+        raise ValueError("Optical holdout requires the dual-hand pipeline")
+    actual = provenance(REPO,cfg,name,hands,weights,obs,seed,placement,single_config,profile.get("deterministic_contour"), physical, profile)
+    actual["effective_parameters"].update(policy)
+    from recordings import pose_settings
+    prior = {key: actual["effective_parameters"][key] for key in ("pose_prior", "prior_weight")}
+    if len(hands) == 1 and (prior["pose_prior"] != "wilor_pose2906" or "prior_weight" in profile):
+        raise ValueError("Pose prior selection requires the dual-hand pipeline")
+    settings.update(actual, **policy, **prior)
+    enabled = actual["effective_parameters"]["deterministic_contour"]
+    settings["deterministic_contour"] = enabled
+    from determinism.solver_determinism import child_environment
+    from determinism.fast_exact import resolve as resolve_fast, environment as fast_environment
+    from determinism import gpu_queue
+    requested_lock = os.environ.get(gpu_queue.LOCK_ENV)
+    if (args.resume or args.publish) and (out/"settings.json").is_file():
+        previous = json.loads((out/"settings.json").read_text())
+        if previous.get("fast_exact", {}).get("recording_queue") and not requested_lock:
+            requested_lock = previous["queue_gpu_lock"]
+    fast = resolve_fast(profile, dual_hand=len(hands) == 2, batch=bool(requested_lock))
+    from determinism import batched_fit
+    batched = batched_fit.resolve(profile, dual_hand=len(hands) == 2)
+    settings.update(batched)
+    actual["effective_parameters"].update(batched)
+    settings.update(fast)
+    actual["effective_parameters"].update(fast)
+    child_env = child_environment(os.environ) if enabled else os.environ.copy()
+    child_env.update(pose_settings.environment(prior))
+    child_env.update(gate.environment(policy, child_env))
+    child_env.update(fast_environment(fast))
+    child_env.update(batched_fit.environment(batched))
+    gpu_lock = requested_lock if fast["fast_exact"]["recording_queue"] else None
+    if gpu_lock:
+        gpu_lock = str(Path(gpu_lock).expanduser().resolve())
+        settings["queue_gpu_lock"] = gpu_lock
+        child_env[gpu_queue.LOCK_ENV] = gpu_lock
+
+    def compute(command, **kwargs):
+        return gpu_queue.run(command, lock_path=gpu_lock, runner=subprocess.run, **kwargs)
+
     runtime = actual["runtime_parameters"]
     for key, diff in actual["signed_parameter_differences"].items():
         print(f"[config] {key}: {diff['signed']} -> {diff['effective']}",flush=True)
@@ -112,7 +156,8 @@ def run(args, profile, resolve_sources):
     result = out / "optimized"
     if mode == "adaptive_wrist_v4":
         print(
-            "[label-export] same-exposure WiLoR → signed steps 01–12 → v4 training labels and geometric validation",
+            ("[label-export] NOKOV SDK + working-camera RGB → steps 01–12 → v4 training labels" if physical else
+             "[label-export] same-exposure WiLoR → signed steps 01–12 → v4 training labels and geometric validation"),
             flush=True,
         )
     else:
@@ -125,9 +170,9 @@ def run(args, profile, resolve_sources):
     if args.publish:
         if mode != "adaptive_wrist_v4":
             raise ValueError("Publication requires the two-hand v4 review")
-        subprocess.run(
+        compute(
             [sys.executable, "-Bu", str(PIPE / "v4/export.py"), "--settings", str(out/"settings.json"), str(legacy), str(result), "--publish"],
-            check=True,
+            check=True, env=child_env,
         )
         print("[published]", out / "published", flush=True)
         return
@@ -156,7 +201,7 @@ def run(args, profile, resolve_sources):
                         "--output",
                         str(converted),
                     ],
-                    check=True,
+                    check=True, env=child_env,
                 )
                 pair = converted
             if cfg.get("overrides",{}).get("single_hand"):
@@ -186,12 +231,20 @@ def run(args, profile, resolve_sources):
             ]
             if (inner / "settings.json").is_file():
                 cmd.append("--resume")
-            subprocess.run(cmd, check=True)
+            compute(cmd, check=True, env=child_env)
             if not result.exists():
                 result.symlink_to("native/optimized", target_is_directory=True)
             print("[training labels]", result / "dense/fit/final/export/merged", flush=True)
             return
-        if obs is None:
+        if gpu_lock and archives:
+            # Step01 already verifies and reuses completed conversions under its
+            # per-recording lock. Transfer this MCAP while another recording fits.
+            subprocess.run(
+                [sys.executable, "-B", str(PIPE / "stages/convert.py"),
+                 "--group", str(pair), "--output", str(legacy / "converted")],
+                check=True, env=child_env,
+            )
+        if not physical and obs is None:
             from recordings.inference import archive
 
             inference = out / "wilor"
@@ -213,7 +266,7 @@ def run(args, profile, resolve_sources):
             ]
             for k, v in weights.items():
                 cmd.extend(["--" + k.replace("_", "-"), str(v)])
-            subprocess.run(cmd, check=True, env={**os.environ, "EGO_HAND_PYTHON": sys.executable})
+            compute(cmd, check=True, env={**(child_env or os.environ), "EGO_HAND_PYTHON": sys.executable})
             obs = out / "native_wilor.npz"
             if not obs.exists():
                 archive(inference, obs)
@@ -228,19 +281,27 @@ def run(args, profile, resolve_sources):
             camera_calibration=str(calibrations[0].resolve()),
             marker_placement=str(placement),
             mano_directory=str(REPO / "models/mano"),
-            native_wilor=str(obs),
+            native_wilor=str(obs) if obs is not None else None,
+            **policy,
             verify_exposure_clock=True,
         )
         if cfg.get("overrides",{}).get("parameters"):
             config["parameters"] = {k:actual["effective_parameters"][k] for k in cfg["overrides"]["parameters"] if k!="v4"}
+        config.setdefault("parameters", {}).update(prior)
+        if enabled:
+            config["deterministic_contour"] = True
+        if fast["fast_exact_pipeline"]:
+            config.update(fast)
+        if batched["batched_window_fit"]:
+            config.update(batched)
         resolved = out / "recording.yaml"
         resolved.write_text(yaml.safe_dump(config, sort_keys=False))
         cmd = [sys.executable, "-Bu", str(PIPE / "export_glove_labels.py"), "--config", str(resolved)]
         if fit_root.exists():
             cmd.append("--resume")
-        subprocess.run(cmd, check=True)
-        subprocess.run(
-            [sys.executable, "-Bu", str(PIPE / "v4/export.py"), "--settings", str(out/"settings.json"), str(legacy), str(result)], check=True
+        compute(cmd, check=True, env=child_env)
+        compute(
+            [sys.executable, "-Bu", str(PIPE / "v4/export.py"), "--settings", str(out/"settings.json"), str(legacy), str(result)], check=True, env=child_env
         )
         print("[training labels]", result, flush=True)
         print("[final video]", result / "review/camera0_full.mp4", flush=True)

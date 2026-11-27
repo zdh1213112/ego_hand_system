@@ -45,6 +45,11 @@ def code_check():
     return result
 
 def validate(cfg):
+    from recordings.gate import resolve
+    physical = resolve(cfg)["wilor_gate"] == "sdk_and_optics"
+    if physical and (cfg.get("native_wilor") or cfg.get("wilor_observations")):
+        raise ValueError("sdk_and_optics does not accept WiLoR observations")
+    native_keys = () if physical else ("native_wilor",)
     if cfg.get('fit_method','legacy')!='legacy':raise ValueError('unified 尚未通过前置回归，未启用。')
     if cfg.get('parameters'):
         print('参数与签收版不同：'+json.dumps(cfg['parameters'],ensure_ascii=False),flush=True)
@@ -56,9 +61,9 @@ def validate(cfg):
             if Path(name).name!=name or not (root/name/'tracks').is_dir() or not (gold/name/'index.jsonl').is_file():raise ValueError(name)
         return
     if cfg['mode']!='from_raw':raise ValueError(cfg['mode'])
-    missing=[k for k in ('raw_group','camera_calibration','initial_alignment','marker_placement','mano_directory','native_wilor') if not cfg.get(k) or not (PROJECT/cfg[k]).exists()]
+    missing=[k for k in ('raw_group','camera_calibration','initial_alignment','marker_placement','mano_directory',*native_keys) if not cfg.get(k) or not (PROJECT/cfg[k]).exists()]
     if missing:raise ValueError('缺少输入 '+'、'.join(missing))
-    for key in ('marker_placement','native_wilor','initial_alignment','camera_calibration'):
+    for key in ('marker_placement',*native_keys,'initial_alignment','camera_calibration'):
         if not absolute(cfg[key]).is_file():raise ValueError('需要文件 '+key)
     supplied=absolute(cfg['mano_directory'])/'MANO_RIGHT.pkl'
     if not supplied.is_file():raise ValueError('MANO_RIGHT.pkl 缺失')
@@ -67,11 +72,11 @@ def validate(cfg):
         raise ValueError('原生拟合使用 ego_hand_system/models/mano/MANO_RIGHT.pkl，配置的模型与该版本内容不同。')
     for field in ('raw_group','initial_alignment','camera_calibration'):cfg[field]=str(absolute(cfg[field]))
     if cfg.get('id','') in ('','.','..') or Path(cfg['id']).name!=cfg['id']:raise ValueError('无效的录制名称')
-    for f in ('marker_placement','mano_directory','native_wilor'):cfg[f]=str(absolute(cfg[f]))
+    for f in ('marker_placement','mano_directory',*native_keys):cfg[f]=str(absolute(cfg[f]))
     for name,value in cfg.get('wilor_observations',{}).items():
         if name not in ('fast_wilor.npz','extra_wilor.npz','native_wilor.npz') or not absolute(value).is_file():raise ValueError(name)
     import numpy as np
-    archives={Path(cfg['native_wilor']),*(absolute(v) for v in cfg.get('wilor_observations',{}).values())}
+    archives={*(Path(cfg[k]) for k in native_keys),*(absolute(v) for v in cfg.get('wilor_observations',{}).values())}
     for archive in archives:
         with np.load(archive,allow_pickle=False) as z:
             missing={'times','camera_indices','joints_2d','valid','confidence'}-set(z.files)
@@ -91,6 +96,26 @@ def validate(cfg):
 
 def run(args):
     cfg=yaml.safe_load(args.config.read_text());defaults=yaml.safe_load((HERE/'defaults.yaml').read_text())
+    from determinism.fast_exact import resolve, environment
+    os.environ.update(environment(resolve(cfg)))
+    from recordings import gate
+    policy = gate.resolve(cfg)
+    os.environ.update(gate.environment(policy, os.environ))
+    from determinism import batched_fit
+    os.environ.update(batched_fit.environment(batched_fit.resolve(cfg)))
+    from recordings import pose_settings
+    defaults_for_case = {**defaults, **defaults.get('legacy_recording_overrides', {}).get(cfg['id'], {})}
+    prior = pose_settings.resolve(cfg, defaults_for_case)
+    os.environ.update(pose_settings.environment(prior))
+    parameters = cfg['parameters'] = {**cfg.get('parameters', {}), **prior}
+    deterministic = cfg.get('deterministic_contour', parameters.get('deterministic_contour', defaults['deterministic_contour']))
+    if type(deterministic) is not bool or parameters.get('deterministic_contour', deterministic) is not deterministic:
+        raise ValueError('deterministic_contour must be a consistent boolean')
+    if deterministic:
+        from determinism.solver_determinism import child_environment, configure_torch
+        os.environ.update(child_environment(os.environ))
+        configure_torch()
+        cfg['parameters'] = dict(parameters, deterministic_contour=True)
     if cfg['mode']=='from_raw':
         cfg.setdefault('fit_method','legacy')
         cfg.setdefault('wrist_policy','manual' if cfg.get('reuse_historical_005_wrist') or cfg.get('wrist_sync') else 'adaptive_measured')
@@ -102,7 +127,7 @@ def run(args):
     if raw:
         folder=Path(cfg['raw_group'])
         from stages.raw import recording_files
-        data=[*recording_files(folder),*folder.glob('session*/nokov/*.csv'),Path(cfg['initial_alignment']),Path(cfg['camera_calibration']),Path(cfg['marker_placement']),Path(cfg['mano_directory'])/'MANO_RIGHT.pkl',Path(cfg['native_wilor']),*(absolute(v) for v in cfg.get('wilor_observations',{}).values())]
+        data=[*recording_files(folder),*folder.glob('session*/nokov/*.csv'),Path(cfg['initial_alignment']),Path(cfg['camera_calibration']),Path(cfg['marker_placement']),Path(cfg['mano_directory'])/'MANO_RIGHT.pkl',*([Path(cfg['native_wilor'])] if cfg.get('native_wilor') else []),*(absolute(v) for v in cfg.get('wilor_observations',{}).values())]
         inputs['raw_files']={str(p.resolve()):digest(p) for p in sorted(set(data)) if p.is_file()}
     if not raw:
         frozen=absolute(cfg['frozen_root']);inputs['manifest']=digest(frozen/'MANIFEST.json')
@@ -160,8 +185,11 @@ def run(args):
                             from recordings.preview import verify_review
                             verify_review(root)
                         if i==4 and cfg.get('verify_exposure_clock'):
-                            from recordings.exposure_check import check_archive
-                            check_archive(root,Path(cfg['native_wilor']))
+                            from recordings.exposure_check import check_archive, check_clocks
+                            if policy['wilor_gate'] == 'sdk_and_optics':
+                                check_clocks(root)
+                            else:
+                                check_archive(root,Path(cfg['native_wilor']))
                         files=raw_stage(i,cfg,root)
                         if i==12 and cfg.get('wrist_policy')=='adaptive_measured':
                             from recordings.preview import dataset_review

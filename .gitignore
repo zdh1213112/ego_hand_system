@@ -40,6 +40,7 @@ __pycache__/
 #*.pkl
 *.npz
 !/label_export/pipeline/assets/wilor_pose2906.npz
+!/label_export/pipeline/assets/thumb_cmc_reference_poses.npz
 
 # Editors and operating systems
 .DS_Store

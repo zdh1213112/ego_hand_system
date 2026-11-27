@@ -119,32 +119,44 @@ def fit(clip=None):
         bend,ok=local_turns(joints[:,1:].reshape(-1,5,4,3),targets[:,8]-targets[:,20])
         unresolved=((angular_error(bend[None].expand_as(goal3),goal3)>sensor.limits.to(device).clamp_min(10)).all(0)&sv&ok)
         record['sdk_violations']=int(unresolved.any((1,2)).sum())
-    choice=min((r for r in result if r['feasible'] and not r['sdk_violations']),key=lambda r:r['motion'])
-    rec=Recording(g,'fast_wilor.npz' if clip is not None else 'extra_wilor.npz')
-    raw_results=[]
-    try:
-        for k in (0.,choice['alpha']):
-            joints,_,_,mount,curve=data[k]
-            native=[];spots=[]
-            for c in range(4):
-                pred=project(joints,rec.rt[c],rec.cal[c],side)
-                measured_target=targets.cpu().numpy().copy();measured_target[~valid.cpu().numpy()]=np.nan
-                opt_uv=project(measured_target[:,4:],rec.rt[c],rec.cal[c],side)
-                fitted_uv=project(mount[:,4:],rec.rt[c],rec.cal[c],side)
-                for i,sync in enumerate(t):
-                    img=cv2.cvtColor(rec.read(sync,c),cv2.COLOR_RGB2BGR)
-                    ids,pix=matched_spots(img,opt_uv[i],rec.cal[c].image_size)
-                    for mk,pt in zip(ids,pix):
-                        if 4*digit<=mk<4*digit+4:spots.append(float(np.linalg.norm(fitted_uv[i,mk]-pt)))
-                    wi=rec.iw[sync]
-                    if rec.w_valid[wi,c,side] and np.linalg.norm(pred[i].mean(0)-rec.native[wi,c,side].mean(0))<55:
-                        native.extend(np.linalg.norm(pred[i,1+4*digit:5+4*digit]-rec.native[wi,c,side,1+4*digit:5+4*digit],axis=-1).tolist())
-            raw_results.append(dict(alpha=k,raw_spot_px=float(np.mean(spots)),spots=len(spots),wilor_pinky_px=float(np.mean(native)),native_points=len(native)))
-    finally:rec.close()
+    from recordings.gate import physical_gate
+    feasible = [r for r in result if r['feasible'] and not r['sdk_violations']]
+    choice=min(feasible,key=lambda r:r['motion']) if feasible or not physical_gate() else result[0]
+    if physical_gate():
+        from recordings.physical_evidence import clip_evidence
+        raw_results,optical_status=clip_evidence(g,side,t,digit,data,choice['alpha'],targets.cpu().numpy(),valid.cpu().numpy(),tri.cpu().numpy(),
+            OUT / g / 'gate_optics' / f'{hand}_{t[0]}_{digit}_{joint}_fast.csv')
+    else:
+        rec=Recording(g,'fast_wilor.npz' if clip is not None else 'extra_wilor.npz')
+        raw_results=[]
+        try:
+            for k in (0.,choice['alpha']):
+                joints,_,_,mount,curve=data[k]
+                native=[];spots=[]
+                for c in range(4):
+                    pred=project(joints,rec.rt[c],rec.cal[c],side)
+                    measured_target=targets.cpu().numpy().copy();measured_target[~valid.cpu().numpy()]=np.nan
+                    opt_uv=project(measured_target[:,4:],rec.rt[c],rec.cal[c],side)
+                    fitted_uv=project(mount[:,4:],rec.rt[c],rec.cal[c],side)
+                    for i,sync in enumerate(t):
+                        img=cv2.cvtColor(rec.read(sync,c),cv2.COLOR_RGB2BGR)
+                        ids,pix=matched_spots(img,opt_uv[i],rec.cal[c].image_size)
+                        for mk,pt in zip(ids,pix):
+                            if 4*digit<=mk<4*digit+4:spots.append(float(np.linalg.norm(fitted_uv[i,mk]-pt)))
+                        wi=rec.iw[sync]
+                        if rec.w_valid[wi,c,side] and np.linalg.norm(pred[i].mean(0)-rec.native[wi,c,side].mean(0))<55:
+                            native.extend(np.linalg.norm(pred[i,1+4*digit:5+4*digit]-rec.native[wi,c,side,1+4*digit:5+4*digit],axis=-1).tolist())
+                raw_results.append(dict(alpha=k,raw_spot_px=float(np.mean(spots)),spots=len(spots),wilor_pinky_px=float(np.mean(native)),native_points=len(native)))
+        finally:rec.close()
     dest=(OUT/'fast_pinky') if clip is None else (OUT/'fast_fits'/g/hand)
     dest.mkdir(parents=True,exist_ok=True)
-    accepted=(choice['motion'] < float(np.mean(np.abs(np.diff(source_bend)-np.diff(goal.cpu().numpy())))) and choice['motion'] < result[0]['motion'] and raw_results[0]['spots']>=4 and raw_results[0]['native_points']>=24 and raw_results[1]['raw_spot_px']<=raw_results[0]['raw_spot_px']+.02 and raw_results[1]['wilor_pinky_px']<=raw_results[0]['wilor_pinky_px']+.05)
+    improved=(choice['motion'] < float(np.mean(np.abs(np.diff(source_bend)-np.diff(goal.cpu().numpy())))) and choice['motion'] < result[0]['motion'])
+    if physical_gate():
+        accepted=bool(feasible) and improved and optical_status=='supported'
+    else:
+        accepted=(improved and raw_results[0]['spots']>=4 and raw_results[0]['native_points']>=24 and raw_results[1]['raw_spot_px']<=raw_results[0]['raw_spot_px']+.02 and raw_results[1]['wilor_pinky_px']<=raw_results[0]['wilor_pinky_px']+.05)
     info=dict(group=g,hand=hand,digit=digit,joint=joint,baseline_motion=float(np.mean(np.abs(np.diff(source_bend)-np.diff(goal.cpu().numpy())))),frames=t,selection=choice,candidates=result,independent=raw_results,accept_for_this_clip=bool(accepted))
+    if physical_gate():info['optical_status']=optical_status
     (dest/'summary.json').write_text(json.dumps(info,indent=1)+'\n')
     print(json.dumps(info,indent=1),flush=True)
     j,v,p,m,b=data[choice['alpha']]
