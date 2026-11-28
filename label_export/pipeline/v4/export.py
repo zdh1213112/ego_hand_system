@@ -102,7 +102,7 @@ def update_label(label, fit, i, image_size, cfg):
 
 
 def build(root, dst, final, cfg):
-    setup(root / "records/raw_case.json")
+    case = setup(root / "records/raw_case.json")
     (dst / "labels").mkdir()
     (dst / "images").mkdir()
     review = dst / "review"
@@ -114,7 +114,10 @@ def build(root, dst, final, cfg):
     val_ids = {r["index"] for r in rows(root / "val.jsonl")}
     if train_ids & val_ids or train_ids | val_ids != {r["index"] for r in index}:
         raise ValueError("Incomplete or overlapping source splits")
-    fit, selected = corrections(root, review, train, index, cfg)
+    valid_sides = {s for s, _ in case.indexed(case.hands)}
+    if any(r["side"] not in valid_sides for r in index):
+        raise ValueError("Index contains an unrecorded physical side")
+    fit, selected = corrections(root, review, train, index, cfg) if "right" in case.hands else ({}, {})
     from recordings.anatomy_audit import export_issues
     unsupported = export_issues(root, review, fit, selected)
     accepted, changed, removed = [], [], []

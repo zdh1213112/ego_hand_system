@@ -62,7 +62,7 @@ def audit(root, out, case, fit, selected):
         by_time[t] = by_time.get(t, 0) + 1
     suspects = {}
     decisions = []
-    for side, hand in enumerate(('left','right')):
+    for side, hand in case.indexed(case.hands):
         ts = np.array(sorted(used[side]), dtype=int)
         with np.load(root/'geometry_input'/group/'tracks'/(hand+'.npz')) as track:
             ix = np.searchsorted(track['pair_indices'], ts)

@@ -2,13 +2,13 @@
 import numpy as np
 import json
 
-def choose(OUT,source,cutoff,keep):
+def choose(OUT,source,cutoff,keep,hands=('left','right')):
     def bend(x):return np.rad2deg(np.arctan2(np.linalg.norm(x[...,1:],axis=-1),x[...,0]))
     clips={}
     for g in sorted(cutoff):
         if not (OUT/g/'final').is_dir():continue
         clips[g]=[]
-        for hand in ('left','right'):
+        for hand in hands:
             with np.load(OUT/g/'final'/(hand+'_motion.npz')) as z:
                 times=z['times'];v=bend(z['turns_target']);b=bend(z['turns_before']);valid=z['turn_valid']
             cfg=json.loads((source/g/'contour/summary.json').read_text())['hands'][hand]

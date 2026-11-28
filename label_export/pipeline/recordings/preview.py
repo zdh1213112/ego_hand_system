@@ -14,7 +14,7 @@ from stages.fingerprint import digest
 from stages.signed import write_json
 from unified.optics import identify, peaks
 
-HANDS=('left','right')
+from recordings.hands import SIDES as HANDS, indexed, present, from_root
 COLORS=((206,112,247),(252,167,66),(113,222,102),(52,190,252),(93,88,238))
 POSE_FIELDS=('global_orient','translation','hand_pose_pca','vertices','joints')
 
@@ -222,9 +222,9 @@ def wrist_review(root,cfg):
     method=cfg['fit_method'];g=cfg['id'];review=root/'review';out=review/'wrist_preview';out.mkdir(exist_ok=True,parents=True)
     native=root/'native/processed/ego/normalized_multiview';cams,rt,rows=source_geometry(native)
     (review/'WRIST_REVIEW.md').write_text(f'# {g} · 腕点预览\n\n正在从逐曝光训练格式标签生成四机图像。\n')
-    targets=json.loads((review/'wrist_targets.json').read_text());choices={};tracks=[];outward=[];labels={}
+    targets=json.loads((review/'wrist_targets.json').read_text());choices={};tracks={};outward={};labels={}
     motion=root/'legacy_stages/joint_motion_20261119'/g/'final'
-    for s,h in enumerate(HANDS):
+    for s,h in indexed(present(cfg)):
         if method=='legacy':
             tr,poses,lookup=track(motion/(h+'_pilot.npz'))
             with np.load(targets[h]['target_file']) as z:
@@ -234,11 +234,11 @@ def wrist_review(root,cfg):
                     ix=np.searchsorted(measurements['pair_indices'],pt)
                     np.testing.assert_array_equal(measurements['pair_indices'][ix],pt)
                     visible=np.isfinite(measurements['target24'][ix,:3]).all((1,2))
-            outward.append(dict(zip(pt,j[:,0])))
+            outward[s]=dict(zip(pt,j[:,0]))
         else:
             tr,poses,lookup=track(Path(targets[h]['target_file']))
             pt=tr['pair_indices'];j=tr['joints'];visible=tr['marker_valid'][:,:3].all(1);ref=targets[h]['sync']
-            outward.append({})
+            outward[s]={}
         cand=np.flatnonzero(visible&((pt//120)%4==0))
         if not len(cand):cand=np.flatnonzero(visible)
         if not len(cand):raise ValueError(f'{h} 无有效腕部候选')
@@ -246,7 +246,7 @@ def wrist_review(root,cfg):
         choices[h]=dict(reference=ref,extended=int(pt[cand[reach[cand].argmax()]]),flexed=int(pt[cand[reach[cand].argmin()]]))
         early=review/'step04_preview/source.json'
         if early.is_file():choices[h]['step04_comparison']=int(json.loads(early.read_text())['sync'])
-        tracks.append((tr,poses,lookup))
+        tracks[s]=(tr,poses,lookup)
     with np.load(root/'native/optimized_stride4/skeleton/aligned_skeleton.npz' if method=='legacy' else root/'raw_observations/aligned_skeleton.npz') as z:
         measured=z['marker24_cam0_m']
     review_times=set(t for poses in choices.values() for t in poses.values())
@@ -263,7 +263,7 @@ def wrist_review(root,cfg):
         try:
             for t in selected:
                 frame=int(rows[t][f'camera{c}_frame_index']);im=decode(cap,frame)
-                for s,h in enumerate(HANDS):
+                for s,h in indexed(present(cfg)):
                     if c and t not in choices[h].values():continue
                     tr,poses,lut=tracks[s];i=lut.get(t);p=None
                     if i is not None:
@@ -277,7 +277,7 @@ def wrist_review(root,cfg):
         finally:cap.release()
     for c in range(4):collect(c,sorted(review_times))
     media={}
-    for s,h in enumerate(HANDS):
+    for s,h in indexed(present(cfg)):
         for pose,t in choices[h].items():
             dest=out/f'{h}_{pose}.jpg'
             if not cv2.imwrite(str(dest),np.vstack([panels[t,c,s] for c in range(4)])):raise OSError(dest)
@@ -336,7 +336,7 @@ def verify_review(root):
             measurements=digest(r/'adaptive_wrist/cuff_rgb.json')
             if decision.get('observation_sha256')!=measurements or sign.get('observation_sha256')!=measurements:
                 raise ValueError('腕部多机观测与自动判定版本不符')
-        if decision.get('preview_sha256')!=sign['preview_sha256'] or any(decision['targets'][h]!=sign[h] for h in HANDS):
+        if decision.get('preview_sha256')!=sign['preview_sha256'] or any(decision['targets'][h]!=sign[h] for h in from_root(root)):
             raise ValueError('自动参照与当前腕部目标版本不符')
     d=json.loads(proof.read_text())
     if d['targets_sha256']!=digest(r/'wrist_targets.json'):raise ValueError('腕点目标已更改')
@@ -355,24 +355,24 @@ def dataset_review(root,cfg):
     if not index or any(r.get('approved_for_training') for r in index.values()):raise ValueError('需要未批准训练的候选数据')
     with np.load(root/'native/optimized_stride4/skeleton/aligned_skeleton.npz' if cfg['fit_method']=='legacy' else root/'raw_observations/aligned_skeleton.npz') as z:
         raw=z['marker24_cam0_m']
-    times={};faces=[]
+    times={};faces={}
     wrist=json.loads((dest/'wrist_targets.json').read_text())
-    for s,h in enumerate(HANDS):
+    for s,h in indexed(present(cfg)):
         avail=np.unique([t for t,c,s0 in index if s0==s])
         pick=avail[np.linspace(0,len(avail)-1,min(8,len(avail))).round().astype(int)] if len(avail) else []
         early=dest/'step04_preview/source.json'
         fixed={int(json.loads(early.read_text())['sync'])} if early.is_file() else set()
         times[s]=sorted(set(map(int,pick))|{wrist[h]['sync']}|fixed)
-        with np.load(root/'geometry_input'/cfg['id']/'tracks'/(h+'.npz') if cfg['fit_method']=='legacy' else root/'tracks'/(h+'.npz')) as z:faces.append(z['faces'])
+        with np.load(root/'geometry_input'/cfg['id']/'tracks'/(h+'.npz') if cfg['fit_method']=='legacy' else root/'tracks'/(h+'.npz')) as z:faces[s]=z['faces']
     panels={};labels={};deltas={}
     for c in range(4):
         cap=video(native,c)
         try:
-            selected=set(times[0]+times[1])
+            selected={t for values in times.values() for t in values}
             if c==0:selected.update(t for t,v,s in index if v==0)
             for t in sorted(selected):
                 frame=int(frames[t][f'camera{c}_frame_index']);im=decode(cap,frame)
-                for s,h in enumerate(HANDS):
+                for s,h in indexed(present(cfg)):
                     r=index.get((t,c,s));sample=None
                     if r and (c==0 or t in times[s]):
                         pure=np.load(root/r['label'],allow_pickle=True).item()
@@ -395,7 +395,7 @@ def dataset_review(root,cfg):
     from recordings.loader_audit import check
     check(out,lambda _:native)
     v=write_video(native,out,frames,labels);files={}
-    for s,h in enumerate(HANDS):
+    for s,h in indexed(present(cfg)):
         for t in times[s]:
             p=out/f'{h}_sync{t:04}.jpg'
             if not cv2.imwrite(str(p),np.vstack([panels[t,c,s] for c in range(4)])):raise OSError(p)
@@ -407,7 +407,7 @@ def dataset_review(root,cfg):
     lines=[f"# {cfg['id']} · 最终候选标签",'',legend(),'',
         f"本段有 {len(index)} 份训练格式样本。相机视角没有通过导出时，图中保留原片。整段视频覆盖原始 camera0 的 {v['frames']} 帧，其中 {v['frames_with_labels']} 帧有导出标签。",'',
         '[打开整段视频](dataset_preview/camera0_full.mp4) · [逐样本训练 NPY](../labels) · [数据集索引](../index.jsonl)','']
-    for s,h in enumerate(HANDS):lines+=['**'+h+'**　'+' · '.join(f'[{t}](dataset_preview/{h}_sync{t:04}.jpg)' for t in times[s]),'']
+    for s,h in indexed(present(cfg)):lines+=['**'+h+'**　'+' · '.join(f'[{t}](dataset_preview/{h}_sync{t:04}.jpg)' for t in times[s]),'']
     for k,d in deltas.items():lines.append(f"- {k} 腕部参照帧，第 06 步至最终 J0 相距 {d['mm']:.2f} mm，在原图相距 {d['px']:.2f} px。")
     lines+=['',f'[像素抽检 {n} 份](dataset_preview/pixel_audit.json) · [解剖及签收摘要](dataset_targets.json) · [训练读取校验](../loader_check.json)','',
         '等待用户看图签收，当前训练批准标志为 false。']

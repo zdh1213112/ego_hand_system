@@ -27,7 +27,7 @@ def run(args, profile, resolve_sources):
         raise ValueError("sdk_and_optics does not accept --wilor-observations")
     cfg = profile["label_pipeline"]
     if (
-        set(profile) - set(gate.OPTIONS) - {"mcp_out_mode", "sync_mode", "deterministic_contour", "fast_exact_pipeline", "fast_exact", "batched_window_fit", "batched_fit", "pose_prior", "prior_weight"} != {"schema_version", "label_pipeline"}
+        set(profile) - set(gate.OPTIONS) - {"single_hand_pipeline", "mcp_out_mode", "sync_mode", "deterministic_contour", "fast_exact_pipeline", "fast_exact", "batched_window_fit", "batched_fit", "pose_prior", "prior_weight"} != {"schema_version", "label_pipeline"}
         or ("deterministic_contour" in profile and type(profile["deterministic_contour"]) is not bool)
         or profile["schema_version"] != 1
         or not isinstance(cfg, dict)
@@ -74,9 +74,12 @@ def run(args, profile, resolve_sources):
         raise ValueError(f"Output overlaps input or source tree: {out}")
     placement = (profile_path.parent / cfg["marker_placement"]).resolve(strict=True)
     single_config = (profile_path.parent / cfg["single_hand_config"]).resolve(strict=True)
-    mode = "adaptive_wrist_v4" if len(hands) == 2 else "single_hand_temporal"
+    from recordings.hands import pipeline
+    single_policy = pipeline(profile)
+    full_fit = len(hands) == 2 or single_policy == "unified_v4"
+    mode = "adaptive_wrist_v4" if full_fit else "single_hand_temporal"
     obs = args.wilor_observations.expanduser().resolve(strict=True) if args.wilor_observations else None
-    if obs is not None and len(hands) == 1:
+    if obs is not None and not full_fit:
         raise ValueError("--wilor-observations applies to the two-hand v4 workflow")
     weights = cfg["observation_weights"]
     if set(weights) != {"checkpoint", "adapter", "detector", "model_config"}:
@@ -90,7 +93,7 @@ def run(args, profile, resolve_sources):
                 path.resolve(strict=True)
     settings = dict(
         mode=mode,
-        hands=hands,
+        hands=hands, present_hands=hands, single_hand_pipeline=single_policy,
         ego=str(ego.resolve()),
         nokov=str(nokov.resolve()),
         seed_alignment=str(seed),
@@ -99,18 +102,18 @@ def run(args, profile, resolve_sources):
         observation_source=str(obs) if obs else None,
         single_hand_config=json.loads(single_config.read_text()),
     )
-    if len(hands) == 1 and (physical or policy["optical_holdout_camera"]):
+    if not full_fit and (physical or policy["optical_holdout_camera"]):
         raise ValueError("Optical holdout requires the dual-hand pipeline")
     actual = provenance(REPO,cfg,name,hands,weights,obs,seed,placement,single_config,profile.get("deterministic_contour"), physical, profile)
     sync_mode = actual["effective_parameters"]["sync_mode"]
-    if len(hands) == 1 and sync_mode != "imu_gyro":
+    if not full_fit and sync_mode != "imu_gyro":
         raise ValueError("Multimodal sync currently requires the native dual-hand pipeline")
     settings["sync_mode"] = sync_mode
     settings["mcp_out_mode"] = actual["effective_parameters"]["mcp_out_mode"]
     actual["effective_parameters"].update(policy)
     from recordings import pose_settings
     prior = {key: actual["effective_parameters"][key] for key in ("pose_prior", "prior_weight")}
-    if len(hands) == 1 and (prior["pose_prior"] != "wilor_pose2906" or "prior_weight" in profile):
+    if not full_fit and (prior["pose_prior"] != "wilor_pose2906" or "prior_weight" in profile):
         raise ValueError("Pose prior selection requires the dual-hand pipeline")
     settings.update(actual, **policy, **prior)
     enabled = actual["effective_parameters"]["deterministic_contour"]
@@ -123,9 +126,9 @@ def run(args, profile, resolve_sources):
         previous = json.loads((out/"settings.json").read_text())
         if previous.get("fast_exact", {}).get("recording_queue") and not requested_lock:
             requested_lock = previous["queue_gpu_lock"]
-    fast = resolve_fast(profile, dual_hand=len(hands) == 2, batch=bool(requested_lock))
+    fast = resolve_fast(profile, dual_hand=full_fit, batch=bool(requested_lock))
     from determinism import batched_fit
-    batched = batched_fit.resolve(profile, dual_hand=len(hands) == 2)
+    batched = batched_fit.resolve(profile, dual_hand=full_fit)
     settings.update(batched)
     actual["effective_parameters"].update(batched)
     settings.update(fast)
@@ -178,7 +181,7 @@ def run(args, profile, resolve_sources):
         return
     if args.publish:
         if mode != "adaptive_wrist_v4":
-            raise ValueError("Publication requires the two-hand v4 review")
+            raise ValueError("Publication requires the adaptive_wrist_v4 review")
         compute(
             [sys.executable, "-Bu", str(PIPE / "v4/export.py"), "--settings", str(out/"settings.json"), str(legacy), str(result), "--publish"],
             check=True, env=child_env,
@@ -285,6 +288,7 @@ def run(args, profile, resolve_sources):
             wrist_policy="adaptive_measured",
             id=name,
             raw_group=str(pair),
+            present_hands=hands, single_hand_pipeline=single_policy,
             output_root=str(fit_root),
             initial_alignment=str(seed),
             camera_calibration=str(calibrations[0].resolve()),
@@ -314,6 +318,8 @@ def run(args, profile, resolve_sources):
             config.update(batched)
         resolved = out / "recording.yaml"
         resolved.write_text(yaml.safe_dump(config, sort_keys=False))
+        if single_policy == "unified_v4":
+            write_json(out / "recording.json", config)
         cmd = [sys.executable, "-Bu", str(PIPE / "export_glove_labels.py"), "--config", str(resolved)]
         if fit_root.exists():
             cmd.append("--resume")

@@ -30,7 +30,7 @@ def pose_screen(group, records, summary):
         times = seq['sync_index']
         gloves = seq['joints_3d_glove']
         training = seq['joints_3d_mano']
-    for side, hand in enumerate(HANDS):
+    for side, hand in case.indexed(case.hands):
         with np.load(summary['fit_tracks'][hand]) as tr:
             t = tr['pair_indices']
             j = np.searchsorted(times, t)

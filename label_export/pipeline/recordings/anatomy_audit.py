@@ -11,6 +11,7 @@ PIPE=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(PIPE))
 from stages.legacy.raw_export import setup
 from stages.signed import rows,write_json
+from recordings.hands import indexed, from_root
 
 
 def events(flex):
@@ -23,11 +24,11 @@ def events(flex):
 def export_issues(root, review, fit, selected):
     from recordings.gate import physical_gate
     target = json.loads((root / 'review/dataset_targets.json').read_text())
-    if not physical_gate() and not any(target[h]['failed_19'] for h in ('left', 'right')):
+    if not physical_gate() and not any(target[h]['failed_19'] for h in from_root(root)):
         return {}
     run(root, review, fit, selected)
     hands = json.loads((review / 'unsupported_exposures.json').read_text())['hands']
-    return {(issue['sync'], side): issue for side, hand in enumerate(('left', 'right'))
+    return {(issue['sync'], side): issue for side, hand in indexed(from_root(root))
             for issue in hands[hand]}
 
 
@@ -47,7 +48,7 @@ def run(root, out=None, fit=None, selected=None):
     final_meta=json.loads((root/'review/dataset_targets.json').read_text())
     suspect={}
     scores={}
-    for side,h in enumerate(('left','right')):
+    for side,h in indexed(case.hands):
         final=root/'geometry_input'/g/'tracks'/(h+'.npz')
         with np.load(final) as z:
             times=z['pair_indices'];j=z['joints']

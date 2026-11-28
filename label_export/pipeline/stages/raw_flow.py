@@ -6,6 +6,7 @@ import sys
 from .fingerprint import digest
 from .signed import write_json
 from .geometry import EGO
+from recordings.hands import present
 
 STAGE=Path(__file__).with_name('legacy')
 
@@ -54,10 +55,10 @@ def run(i,cfg,root):
         phase('pivot')
         if cfg.get('wrist_policy')=='adaptive_measured' and not cfg.get('reuse_historical_005_wrist'):
             from recordings.wrist_auto import finalize
-            return [*finalize(root,cfg),*[work/'tip_pivot_20261119'/g/h/'geometry6_locked.npz' for h in ('left','right')]]
+            return [*finalize(root,cfg),*[work/'tip_pivot_20261119'/g/h/'geometry6_locked.npz' for h in present(cfg)]]
         args=['--reuse-signed-005'] if cfg.get('reuse_historical_005_wrist',False) else []
         run_phase('review.py',case,*args)
-        return [root/'review/wrist_targets.json',*[work/'tip_pivot_20261119'/g/h/'geometry6_locked.npz' for h in ('left','right')]]
+        return [root/'review/wrist_targets.json',*[work/'tip_pivot_20261119'/g/h/'geometry6_locked.npz' for h in present(cfg)]]
     if i==7:
         from .legacy.raw_export import setup
         env=setup(case)
@@ -66,14 +67,14 @@ def run(i,cfg,root):
         accepted=verify_wrist(env)
         data=json.loads(case.read_text());data['wrist_sync']=accepted;write_json(case,data)
         phase('cuff');phase('anatomy')
-        return [work/'direction_acceptance_20261119'/g/'distal_anatomy'/(h+'.npz') for h in ('left','right')]
+        return [work/'direction_acceptance_20261119'/g/'distal_anatomy'/(h+'.npz') for h in present(cfg)]
     if i==8:
         from recordings.mcp_settings import mode
         phase('mcp')
-        files = [work/'mcp_outward_20261119'/g/'final'/(h+'.npz') for h in ('left','right')]
+        files = [work/'mcp_outward_20261119'/g/'final'/(h+'.npz') for h in present(cfg)]
         policy = mode(cfg)
         if policy != 'fixed':
-            files.extend(root/'review'/f'mcp_{policy}_{h}.json' for h in ('left','right'))
+            files.extend(root/'review'/f'mcp_{policy}_{h}.json' for h in present(cfg))
         return files
     if i==9:
         run_phase('raw_export.py',case,'bundle')

@@ -47,7 +47,7 @@ def prepare(group):
         prepare_recording(opt,calibration)
     if not (calibration/'fit/summary.json').exists():
         run(dest/'fit.log',[CODE/'fit.py','--context',opt/'context.json','--selection',opt/'selection/selection.json',
-            '--source',calibration/'aligned','--skeleton',opt/'skeleton/aligned_skeleton.npz','--hands',*HANDS,
+            '--source',calibration/'aligned','--skeleton',opt/'skeleton/aligned_skeleton.npz','--hands',*case.hands,
             '--output',calibration/'fit','--anat-weight','.01','--normal-min','-.002','--final-silhouette',
             '--root-offset','free','--wrist-marker-weight','0','--joint-limit-weight',str(case.params['joint_limit_weight'])])
     if not (dest/'calibrated').exists():
@@ -55,7 +55,7 @@ def prepare(group):
     (dest/'aligned').mkdir(exist_ok=True)
     # The rigid image correction depends on the measured optical points. Only shared
     # shape and attachment arrays change when a recording is recalibrated.
-    for hand in HANDS:
+    for hand in case.hands:
         name=f'{hand}_pilot.npz'
         target=dest/'aligned'/name
         if target.exists():

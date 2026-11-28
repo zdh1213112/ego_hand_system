@@ -9,6 +9,9 @@ ego=assets.parents[2]
 project=ego.parent
 with Path(os.environ['LABEL_PIPELINE_CASE']).open() as stream:
     config=json.load(stream)
+sys.path.insert(0,str(assets.parent))
+from recordings.hands import SIDES, indexed, present
+hands = present(config)
 recording=config['id'];root=Path(config['recording_output'])
 optimized=root/'native/optimized_stride4'
 params=yaml.safe_load((assets.parent/'defaults.yaml').read_text())

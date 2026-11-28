@@ -20,7 +20,8 @@ def arrays(path,*names):
 def write_json(path,value):
     path.write_text(json.dumps(value,ensure_ascii=False,indent=2,allow_nan=False)+'\n')
 
-def prepare(group,out):
+def prepare(group,out,*,hands=("left","right")):
+    from recordings.hands import indexed
     paired=group/'paired_input'
     cams=[CameraCalibration.load(group/f'native/calibration/camera{i}.json') for i in range(4)]
     transforms=[reference_to_camera(cams[0],c) for c in cams]
@@ -28,7 +29,7 @@ def prepare(group,out):
     mano=seq['joints_camera0_m']
     glove=np.full(mano.shape,np.nan,np.float32)
     uv=np.full_like(seq['joints_2d_native'],np.nan)
-    for s,h in enumerate(('left','right')):
+    for s,h in indexed(hands):
         tr=arrays(group/'tracks'/f'{h}.npz','pair_indices','predicted24','marker_names','faces','attachment_faces','barycentric','attachment_local_offsets_m')
         wrist=arrays(group/'wrist'/f'{h}_outward.npz','pair_indices','joints')
         mo=arrays(group/'mounts'/f'{h}_mounts.npz')
@@ -47,7 +48,7 @@ def prepare(group,out):
     np.savez_compressed(out/'sequence.npz',**seq)
     return {'valid_hand_poses':int(seq['pose_valid'].sum())}
 
-def export(group,out,*,single_observer=None,signed_reference=True):
+def export(group,out,*,single_observer=None,signed_reference=True,hands=("left","right")):
     paired=group/'paired_input';native=group/'native'
     seq=arrays(out/'sequence.npz','joints_2d_mano','joints_3d_glove','joints_2d_glove','isolated_pose','pass_surface','tip_relaxed','cuff_points_observed','pose_valid')
     cams=[CameraCalibration.load(native/f'calibration/camera{i}.json') for i in range(4)]
@@ -62,10 +63,11 @@ def export(group,out,*,single_observer=None,signed_reference=True):
     if single_observer is None:
         with (group/'decisions/photo.csv').open() as stream:
             blocked={(int(r['sync']),int(r['camera']),int(r['side'])):r['decision'] for r in csv.DictReader(stream)}
-    tracks=[];poses=[]
-    for h in ('left','right'):
+    from recordings.hands import indexed
+    tracks={};poses={}
+    for s,h in indexed(hands):
         tr=arrays(group/'tracks'/f'{h}.npz','pair_indices','vertices','joints','betas','global_orient','hand_pose_pca','translation')
-        tracks.append(tr);poses.append(reconstructed_poses(tr))
+        tracks[s]=tr;poses[s]=reconstructed_poses(tr)
     with (native/'multiview_frames.csv').open() as stream:frames=list(csv.DictReader(stream))
     strict=('bbox','vertices','joints_3d','joints_2d','side','trans','K','mano','image_space','camera_model','distortion','pass_surface','isolated_pose','tip_relaxed','cuff_points_observed')
     if single_observer is None:

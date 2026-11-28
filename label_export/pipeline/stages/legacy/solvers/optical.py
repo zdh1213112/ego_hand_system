@@ -25,10 +25,10 @@ def run(group):
     dest = output(group)
     cv2.setNumThreads(1)
     source, cams, rt, rows = geometry(group)
-    times = {h: optical_times(group, h) for h in HANDS}
+    times = {h: optical_times(group, h) for h in case.hands}
     jobs = [
         (h, key)
-        for h in HANDS
+        for h in case.hands
         for key in SETS
         if not (dest / "optical" / (h + "_" + key) / "coverage.json").is_file()
     ]

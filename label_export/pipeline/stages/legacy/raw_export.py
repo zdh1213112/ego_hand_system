@@ -42,7 +42,7 @@ def bundle(case):
     motion=case.stage('joint_motion_20261119')/group/'final/export/merged'
     link(motion,src/'native_views')
     tracks={}
-    for h in HANDS:
+    for h in case.hands:
         tracks[h]=case.stage('mcp_outward_20261119')/group/'final'/(h+'.npz')
         link(tracks[h],src/'tracks'/(h+'.npz'))
         link(output(group)/'outward/tracks'/(h+'.npz'),src/'wrist'/(h+'_outward.npz'))
@@ -58,7 +58,7 @@ def bundle(case):
         for d in ('labels','images'):(staged/d).mkdir(parents=True,exist_ok=True)
         write_dataset(group,staged,tracks=tracks,metadata={'fit_method':'legacy','approved_for_training':False})
         staged.rename(paired)
-    prepare(src,case.root)
+    prepare(src,case.root,hands=case.hands)
     from inputs import COMPAT
     compat=COMPAT/group;compat.mkdir(parents=True,exist_ok=True)
     for name in ('index.jsonl','images','labels','summary.json'):link(paired/name,compat/name)
@@ -76,7 +76,7 @@ def screen(case,src):
         glove=seq['joints_2d_glove'];mano=seq['joints_2d_mano']
     def measured(track):
         with np.load(track) as z:return {k:z[k] for k in ('pair_indices','predicted24','marker_valid')}
-    for s,h in enumerate(HANDS):
+    for s,h in case.indexed(case.hands):
         base={k:measured(root/k/(h+'.npz')) for k in ('hard','soft')}
         assess.score_optical(g,h,base,cams,rt)
         final=measured(src/'tracks'/(h+'.npz'))
@@ -105,6 +105,21 @@ def screen(case,src):
     dump(dst/'pose_screen.json',decisions)
 
 def visibility(case,src):
+    # With one recorded hand the inter-hand occlusion test has no second target.
+    # All per-hand geometry, visibility in frame and subsequent anatomy gates still apply.
+    if len(case.hands) == 1:
+        from stages.signed import export
+        from shutil import copyfile
+        photo = src/'decisions/photo.csv'
+        with photo.open('w') as stream:
+            writer=csv.writer(stream)
+            writer.writerow(('sync','camera','side','decision','visibility_status'))
+            def record(t,c,s,label,cam,rt):
+                writer.writerow((t,c,s,'retain','no_other_recorded_hand'))
+            export(src,case.root,single_observer=record,hands=case.hands)
+        summary=export(src,case.root,signed_reference=False,hands=case.hands)
+        copyfile(case.root/'index.jsonl',case.root/'exposure_index.jsonl')
+        return summary
     compile_depth(case)
     from inputs import DEST,HANDS,OPT,take
     from stages.signed import export
@@ -115,7 +130,7 @@ def visibility(case,src):
     d=take(OPT[g]/'skeleton/aligned_skeleton.npz','positions_cam0_m','provisional21_indices','marker24_cam0_m')
     sk=d['positions_cam0_m'][:,:,d['provisional21_indices']].copy();original=sk.copy();mk=d['marker24_cam0_m']
     faces=[]
-    for s,h in enumerate(HANDS):
+    for s,h in case.indexed(case.hands):
         with np.load(src/'tracks'/(h+'.npz')) as z:
             t=z['pair_indices'];faces.append(np.ascontiguousarray(z['faces'],np.int32))
         sk[s,t]=sdk_in_fit_space(g,s,original,mk,t)

@@ -39,7 +39,7 @@ def main():
         out=motion/g/'final';out.mkdir(parents=True,exist_ok=True)
         keep=case.config.get('motion_keep',{})
         keep_args=[v for h,ts in keep.items() for t in ts for v in ('--keep',h,t)]
-        call('motion',CODE/'temporal_articulation.py','--source',co/'contour/final','--report',co/'contour/summary.json','--reference',co/'reference/final','--skeleton',opt/'skeleton/aligned_skeleton.npz','--calibrated',co/'calibrated','--output',out,*keep_args)
+        call('motion',CODE/'temporal_articulation.py','--source',co/'contour/final','--report',co/'contour/summary.json','--reference',co/'reference/final','--skeleton',opt/'skeleton/aligned_skeleton.npz','--calibrated',co/'calibrated','--output',out,'--hands',*case.hands,*keep_args)
         from temporal_articulation import write_report
         write_report(out,co/'contour/final',46,224,[[h,t] for h,ts in keep.items() for t in ts])
         call('motion_export',CODE/'export.py','--context',opt/'context.json','--source',out,'--reuse-native-images-from',co/'contour/final/export/merged')
@@ -49,7 +49,7 @@ def main():
             if not link.exists():link.symlink_to(source)
         with (out/'export/merged/index.jsonl').open() as stream:sync=sorted({r['sync_index'] for r in map(json.loads,stream)})
         cutoff={g:sync[min(len(sync)-1,max(1,round(len(sync)*case.params['train_ratio'])))]}
-        clips=choose_clips.choose(motion,HERE,cutoff,keep)[g]
+        clips=choose_clips.choose(motion,HERE,cutoff,keep,case.hands)[g]
         # Historical calibration records may specify reviewed windows. New recordings use the data-derived windows.
         if case.config.get('reviewed_fast_clips') is not None:clips=case.config['reviewed_fast_clips']
         save(motion/'fast_clips.json',{g:clips})
@@ -65,16 +65,16 @@ def main():
         observations.optical(g)
         device='cuda' if torch.cuda.is_available() else 'cpu'
         model=fit_pivot.import_mano(case.ego/'third_party/MANO').load(model_path=str(case.ego/'models/mano'),is_rhand=True,use_pca=True,num_pca_comps=45,flat_hand_mean=False,batch_size=1).to(device).eval().requires_grad_(False)
-        for h in HANDS:
+        for h in case.hands:
             a,s,c=fit_pivot.array_pack(g,h,extra,model=model)
             lock_tips.lock(g,h,fit_pivot.Trial(model,a,s,c,device),fit_pivot.OUT/g/h,'geometry6')
     elif args.phase=='cuff':
-        for h in HANDS:fit_recording.fit_hand(g,h)
+        for h in case.hands:fit_recording.fit_hand(g,h)
     elif args.phase=='anatomy':
         observed.ROOT.mkdir(parents=True,exist_ok=True)
-        for h in HANDS:fit_wide.build(g,h)
-        for h in HANDS:observed.prepare(g,h)
-        for h in HANDS:refine_distal.solve(g,h,preserve_anatomy=True)
+        for h in case.hands:fit_wide.build(g,h)
+        for h in case.hands:observed.prepare(g,h)
+        for h in case.hands:refine_distal.solve(g,h,preserve_anatomy=True)
     elif args.phase=='mcp':
         sys.path.insert(0, str(case.assets.parent))
         from recordings import mcp_settings
@@ -83,7 +83,7 @@ def main():
         defaults = yaml.safe_load((case.assets.parent / 'defaults.yaml').read_text())
         targets = mcp_settings.amounts(case.config, defaults)
         study=fit_outward.HERE
-        for h in HANDS:
+        for h in case.hands:
             amount = targets[h]
             if policy == 'auto_1dof':
                 from mcp_measure import measure
@@ -95,7 +95,7 @@ def main():
             preserve_pose.run(g,h);batch_constraints.run(g,h);tip_guard.run(g,h)
             if json.loads((study/g/'final'/f'{h}_tip_guard.json').read_text())['remaining']:
                 tip_guard.run(g,h,palm=True);batch_constraints.run(g,h,tips_only=True)
-        for h in HANDS:guard_mcp_angle.run(g,h)
+        for h in case.hands:guard_mcp_angle.run(g,h)
         final=study/g/'final';archive=study/g/'before_mcp_angle_guard'
         if archive.exists():raise FileExistsError(archive)
         final.rename(archive);(study/'angle_guard'/g/'final').rename(final)

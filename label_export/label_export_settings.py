@@ -72,6 +72,9 @@ def provenance(repo, cfg, name, hands, weights, observation, seed, placement, si
         raise ValueError('overrides accepts parameters, single_hand, and runtime')
     from recordings import mcp_settings
     selection = dict(prior_config or {}, id=name, parameters=overrides.get("parameters", {}))
+    from recordings.hands import pipeline
+    single_policy = pipeline(selection)
+    full_fit = len(hands) == 2 or single_policy == "unified_v4"
     mcp_mode = mcp_settings.mode(selection)
     if len(hands) == 1 and mcp_mode != "fixed":
         raise ValueError("Automatic MCP calibration requires the dual-hand pipeline")
@@ -96,6 +99,8 @@ def provenance(repo, cfg, name, hands, weights, observation, seed, placement, si
     if sync_mode != effective["sync_mode"]:
         delta["parameters.sync_mode"] = {"signed":effective["sync_mode"], "effective":sync_mode}
     params["sync_mode"] = sync_mode
+    params["single_hand_pipeline"] = single_policy
+    params["present_hands"] = list(hands)
     params["mcp_out_mode"] = mcp_mode
     params["mcp_out_mm"] = mcp_settings.amounts(selection, defaults)
     if mcp_mode != "fixed":
@@ -115,9 +120,9 @@ def provenance(repo, cfg, name, hands, weights, observation, seed, placement, si
     changes.update(sd)
     runtime,rd=merge(baseline['runtime'],overrides.get('runtime',{}),'runtime')
     changes.update(rd)
-    if len(hands)==1 and overrides.get('parameters'):
+    if not full_fit and overrides.get('parameters'):
         raise ValueError('Use overrides.single_hand for a single-hand fit')
-    if len(hands)==2 and overrides.get('single_hand'):
+    if full_fit and overrides.get('single_hand'):
         raise ValueError('single_hand overrides do not apply to a two-hand recording')
     if not 0 < params['train_ratio'] < 1 or not 1 <= params['v4']['optics']['min_views'] <= 4:
         raise ValueError('Invalid training ratio or optical camera count')
@@ -139,10 +144,10 @@ def provenance(repo, cfg, name, hands, weights, observation, seed, placement, si
             if path.suffix in ('.py','.cpp','.sh') and path.is_file() and not path.is_symlink():
                 manifests[str(path.relative_to(repo.parent))]=sha(path)
     payload=json.dumps(manifests,sort_keys=True,separators=(',',':')).encode()
-    active=len(hands)==2 and observation is None and not physical_gate
+    active=full_fit and observation is None and not physical_gate
     model_files={k:dict(path=str(p),sha256=sha(p) if not physical_gate and p.is_file() else None,used=active) for k,p in weights.items()}
     prior_assets = []
-    if len(hands) == 2 and prior["pose_prior"] == "mano_pca":
+    if full_fit and prior["pose_prior"] == "mano_pca":
         prior_assets = [repo / "models/mano/MANO_LEFT.pkl", pipe / "assets/thumb_cmc_reference_poses.npz"]
     return dict(defaults=dict(path=str(default_path),sha256=sha(default_path),values=defaults),
                 effective_parameters=effective,single_hand_parameters=temporal,runtime_parameters=runtime,

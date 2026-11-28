@@ -63,7 +63,7 @@ def review(root,g):
     native,cams,rt,frames=geometry(g);meta={};refs=json.loads((case.assets/'wilor_reference.json').read_text())[REFERENCE]
     with np.load(root/'sequence.npz') as z:
         data={k:z[k] for k in ('pose_valid','pass_surface','isolated_pose','joints_3d_glove')}
-    for s,h in enumerate(('left','right')):
+    for s,h in case.indexed(case.hands):
         d=arrays(src/'tracks'/(h+'.npz'),'pair_indices','joints','target24','marker_valid')
         ts=d['pair_indices'];good=data['pass_surface'][ts,s]&~data['isolated_pose'][ts,s]
         flex=signed_flex(d['joints'].astype(float),True)
@@ -81,22 +81,22 @@ def review(root,g):
         meta[h]=dict(valid=len(ts),passed=int(data['pass_surface'][ts,s].sum()),anatomy=a,surface_anatomy=surface,surface_failed_19=[x for x in surface_failed if (x['digit'],x['joint'])!=('thumb','CMC')],failed_19=[x for x in failed if (x['digit'],x['joint'])!=('thumb','CMC')])
     with (src/'decisions/photo.csv').open() as f:
         import csv
-        per_side={h:Counter() for h in ('left','right')}
+        per_side={h:Counter() for h in case.hands}
         for r in csv.DictReader(f):per_side[('left','right')[int(r['side'])]][r['decision']]+=1
-        counts=per_side['left']+per_side['right']
+        counts=sum(per_side.values(), Counter())
     audit=root/'export_sha256.csv'
     if not audit.exists():fingerprint_export(root)
     meta.update(visibility=dict(counts),dataset_sha256={n:sha(root/n) for n in ('index.jsonl','index_with_glove.jsonl','frames.jsonl','rejected.jsonl','train.jsonl','val.jsonl','splits.json','summary.json','sequence.npz','export_sha256.csv','loader_check.json')})
     ref=json.loads((case.assets/'signed_anatomy_metrics.json').read_text())['groups']
     parts=['| 来源 | 手 | 有效姿势 | 表面通过率 | MANO 解剖通过 | MANO 反折率 | MANO 之字形率 |','|---|---|---:|---:|---:|---:|---:|']
-    for h in ('left','right'):
+    for h in case.hands:
         v=meta[h];a=v['anatomy']
         parts.append(f"| 本次 | {h} | {v['valid']} | {100*v['passed']/v['valid']:.2f}% | {19-len(v['failed_19'])}/19 | {np.mean(a['hyper_percent']):.2f}% | {np.mean(a['zig_percent']):.2f}% |")
     for group,values in ref.items():
         for h,v in values.items():
             a=v['mano'];parts.append(f"| 签收 {group} | {h} | {v['valid']} | {100*v['pass_surface']/v['valid']:.2f}% | {a['anatomy_passed']}/19 | {a['hyper_percent']:.2f}% | {a['zig_percent']:.2f}% |")
     parts+=['','| 来源 | 手 | 表面点解剖通过 | 表面连线反折率 | 表面连线之字形率 | 单手遮挡剔除 / 检查 |','|---|---|---:|---:|---:|---:|']
-    for h in ('left','right'):
+    for h in case.hands:
         v=meta[h];a=v['surface_anatomy'];occ=per_side[h]
         parts.append(f"| 本次 | {h} | {19-len(v['surface_failed_19'])}/19 | {np.mean(a['hyper_percent']):.2f}% | {np.mean(a['zig_percent']):.2f}% | {occ['exclude']} / {sum(occ.values())} |")
     for group,values in ref.items():
@@ -104,7 +104,7 @@ def review(root,g):
             a=v['glove']
             parts.append(f"| 签收 {group} | {h} | {a['anatomy_passed']}/19 | {a['hyper_percent']:.2f}% | {a['zig_percent']:.2f}% | {v['single_rejected']} / {v['single_checked']} |")
     parts+=['','反折率为五指各三个位置的平均触发比例，之字形率为五指的平均触发比例。19 项检查沿用已签收的逐关节门槛，其中拇指 CMC 单独记录。']
-    meta['review_image_sha256']={p.name:sha(p) for h in ('left','right') for p in sorted(dest.glob(h+'_[0-9]*.jpg'))}
+    meta['review_image_sha256']={p.name:sha(p) for h in case.hands for p in sorted(dest.glob(h+'_[0-9]*.jpg'))}
     meta['signed_baselines']=ref
     write_json(dest/'dataset_targets.json',meta)
     sign=dest/'dataset_signoff.json'
@@ -112,7 +112,7 @@ def review(root,g):
         write_json(sign,dict(approved=False,sha256=sha(dest/'dataset_targets.json')))
     alias=root.parents[1]/'dataset'
     if not alias.exists():alias.symlink_to(root.relative_to(root.parents[1]),target_is_directory=True)
-    (dest/'DATASET_REVIEW.md').write_text('# 整段标签签收\n\n每手按时间抽取八个已通过表面检查的姿势。每格左列原图，右列叠图。彩线为 MANO，青圈为实测球心，橙十字为手套挂点，黄菱形为手套显示腕点，紫十字为 MANO 腕关节中心。\n\n'+ '\n\n'.join(' · '.join(f'[{p.stem}]({p.name})' for p in sorted(dest.glob(h+'_[0-9]*.jpg'))) for h in ('left','right'))+'\n\n'+'\n'.join(parts)+'\n\n[解剖、遮挡和目标摘要](dataset_targets.json) · [几何校验](../geometry_check.log) · [训练读取校验](../loader_check.json)\n')
+    (dest/'DATASET_REVIEW.md').write_text('# 整段标签签收\n\n每手按时间抽取八个已通过表面检查的姿势。每格左列原图，右列叠图。彩线为 MANO，青圈为实测球心，橙十字为手套挂点，黄菱形为手套显示腕点，紫十字为 MANO 腕关节中心。\n\n'+ '\n\n'.join(' · '.join(f'[{p.stem}]({p.name})' for p in sorted(dest.glob(h+'_[0-9]*.jpg'))) for h in case.hands)+'\n\n'+'\n'.join(parts)+'\n\n[解剖、遮挡和目标摘要](dataset_targets.json) · [几何校验](../geometry_check.log) · [训练读取校验](../loader_check.json)\n')
 
 def fingerprint_export(root):
     import csv

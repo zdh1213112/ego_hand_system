@@ -58,7 +58,7 @@ def wrists(case,required=None):
     g=case.recording;review=case.root/'review';review.mkdir(exist_ok=True)
     native,cams,rt,frames=geometry(g)
     results={}
-    for s,h in enumerate(('left','right')):
+    for s,h in case.indexed(case.hands):
         path=case.stage('tip_pivot_20261119')/g/h/'geometry6_locked.npz'
         with np.load(path) as z:
             tt=z['times'];j=z['joints'];target=z['target24'];valid=z['marker_valid']

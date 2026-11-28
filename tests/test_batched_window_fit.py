@@ -96,7 +96,7 @@ def test_cohort_consumes_trimmed_seed(tmp_path,monkeypatch):
     solvers=ROOT/'label_export/pipeline/stages/legacy/solvers'
     seed=tmp_path/'optimized_stride4'
     stage=tmp_path/'cohort'
-    case=SimpleNamespace(recording='rec',stage=lambda _:stage,project=tmp_path,ego=ROOT,root=tmp_path,
+    case=SimpleNamespace(recording='rec',hands=('left', 'right'),stage=lambda _:stage,project=tmp_path,ego=ROOT,root=tmp_path,
                          optimized=seed,params={'joint_limit_weight':.05,'min_markers_per_finger':3})
     monkeypatch.setitem(sys.modules,'case_settings',case)
     spec=importlib.util.spec_from_file_location('trimmed_seed_contract',solvers/'cohort.py')

@@ -54,7 +54,7 @@ def prepare_recording(optimized, output):
     report = dict(experiment='Ring2 only moved to the dorsal surface of their own finger at calibration axial position',
                   source=str(optimized / 'aligned'), approved_for_training=False, inputs={}, hands={})
     out.mkdir(parents=True)
-    for hand in ['left', 'right']:
+    for hand in case.hands:
         calib = np.load(optimized / 'calibration' / f'{hand}_pilot.npz'); src = optimized / 'aligned' / f'{hand}_pilot.npz'; z = dict(np.load(src))
         v, j = rest(model, z['betas']); tri = v[faces]
         nrm = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]); nrm /= np.linalg.norm(nrm, axis=1, keepdims=True)

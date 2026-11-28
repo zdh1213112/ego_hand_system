@@ -57,8 +57,8 @@ def timeline(group, tracks=None):
         cuff_observed_2d_native=blank(4, 2, 3, 2),
         cuff_model_2d_native=blank(4, 2, 3, 2),
     )
-    details = []
-    for side, hand in enumerate(HANDS):
+    details = {}
+    for side, hand in case.indexed(case.hands):
         source = track_file(group, hand) if tracks is None else tracks[hand]
         track = load(source)
         times = track["pair_indices"]
@@ -97,9 +97,7 @@ def timeline(group, tracks=None):
             )
             depths.append((track["vertices"] @ (rt[0][2] * mirror) + rt[1][2]).min(1))
         full = reconstructed_poses(track)
-        details.append(
-            (track, full, gate, err, np.stack(depths), {int(t): j for j, t in enumerate(times)})
-        )
+        details[side] = (track, full, gate, err, np.stack(depths), {int(t): j for j, t in enumerate(times)})
     line["passes_source_marker_limits"] = line["poses_pass_surface_limits"]
     line["pass_surface"] = line["poses_pass_surface_limits"]
     return line, details, cameras, transforms
@@ -198,7 +196,7 @@ def write_dataset(group, stage, *, tracks=None, metadata=None):
         if reasons:
             omitted.append(dict(sync_index=t, camera=cam_id, reason=reasons[0], reasons=reasons))
             continue
-        assert sorted(r["side"] for r, _ in valid) == [0, 1]
+        assert sorted(r["side"] for r, _ in valid) == [s for s, _ in case.indexed(case.hands)]
         os.link(source / frame["image"], stage / frame["image"])
         for row, label in valid:
             row["index"] = len(index)
@@ -208,7 +206,7 @@ def write_dataset(group, stage, *, tracks=None, metadata=None):
     write_jsonl(stage / "index.jsonl", index)
     write_jsonl(stage / "rejected.jsonl", omitted)
     write_frame_index(stage / "frames.jsonl", index)
-    n = len(index) // 2
+    n = len(index) // len(case.hands)
     assert n + len(omitted) == base["image_count"]
     keys = (
         "schema_version",
@@ -237,10 +235,10 @@ def write_dataset(group, stage, *, tracks=None, metadata=None):
     result.update(
         stage="native_cuff_soft35",
         source_group=group,
-        side_counts={h: n for h in HANDS},
-        sample_count=n * 2,
+        side_counts={h: n for h in case.hands},
+        sample_count=len(index),
         image_count=n,
-        label_count=n * 2,
+        label_count=len(index),
         camera_counts=dict(counts),
         rejected_camera_frames=len(omitted),
         native_vs_sequence_max_abs_px=max_px,
@@ -249,7 +247,7 @@ def write_dataset(group, stage, *, tracks=None, metadata=None):
         wrist_marker_sequence="sequence.npz",
         soft_tip_kink_mm=3.0,
         soft_tip_cap_mm=3.5,
-        fit_tracks={h: str(track_file(group, h) if tracks is None else tracks[h]) for h in HANDS},
+        fit_tracks={h: str(track_file(group, h) if tracks is None else tracks[h]) for h in case.hands},
         approved_for_training=False,
         pass_surface="Per physical hand and sync; retained for both passing and failing fits.",
         known_limitations=limits,
@@ -275,7 +273,7 @@ def write_dataset(group, stage, *, tracks=None, metadata=None):
         "images",
         n,
         "labels",
-        n * 2,
+        len(index),
         "all syncs",
         len(clocks),
         "excluded views",

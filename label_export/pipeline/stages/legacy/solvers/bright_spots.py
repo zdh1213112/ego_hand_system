@@ -22,7 +22,7 @@ GROUPS = {
 
 def detect_all(source, cals, rt, rows, times, recording=GROUP):
     raw = {}
-    for side, name in enumerate(("left", "right")):
+    for side, name in case.indexed(case.hands):
         mirror = np.array([1 if side else -1, 1, 1])
         with np.load(HERE / recording / "aligned" / (name + "_pilot.npz")) as z:
             ix = {int(t): i for i, t in enumerate(z["pair_indices"])}

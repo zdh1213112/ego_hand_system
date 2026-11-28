@@ -18,7 +18,8 @@ def compatible_alignment(root):
     descriptor = json.loads((source/'asset_descriptions.json').read_text())
     names = descriptor['marker_sets']
     rename = {}
-    for hand in ('left','right'):
+    from recordings.hands import from_root
+    for hand in from_root(root):
         found = [k for k in names if k.startswith(hand+'_hand')]
         if len(found)!=1 or names[found[0]]!=NAMES:
             raise ValueError(f'无法逐指验证 {hand} 的 24 个 marker')

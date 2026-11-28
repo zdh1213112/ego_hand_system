@@ -15,7 +15,7 @@ from stages.signed import write_json
 from stages.fingerprint import digest
 
 WORK = PIPE.parents[2] / 'work'
-HANDS = ('left', 'right')
+from recordings.hands import SIDES, indexed, from_root
 
 
 def norm(x):
@@ -33,9 +33,9 @@ def layout(root, group, historical):
             stages/'tip_pivot_20261119'/group, stages/'joint_motion_20261119')
 
 
-def candidate_rgb(native, aligned, pivot, out):
+def candidate_rgb(native, aligned, pivot, out, hands=SIDES):
     cams, rt, rows = source_geometry(native)
-    source_files = [aligned/(h+'_pilot.npz') for h in HANDS] + [pivot/h/'geometry6_locked.npz' for h in HANDS]
+    source_files = [aligned/(h+'_pilot.npz') for h in hands] + [pivot/h/'geometry6_locked.npz' for h in hands]
     rgb_inputs = [native/'multiview_frames.csv', Path(__file__), PIPE/'recordings/preview.py', PIPE/'unified/optics.py']
     for c in range(len(cams)):
         rgb_inputs.extend([native/f'calibration/camera{c}.json',native/f'cameras/camera{c}/video.mp4'])
@@ -46,10 +46,10 @@ def candidate_rgb(native, aligned, pivot, out):
         if saved['source'] == identity:
             return saved['measurements']
     xy = {}
-    for side,h in enumerate(HANDS):
-        with np.load(source_files[side+2]) as z:
+    for side,h in indexed(hands):
+        with np.load(pivot/h/'geometry6_locked.npz') as z:
             times = z['times']
-        with np.load(source_files[side]) as z:
+        with np.load(aligned/(h+'_pilot.npz')) as z:
             t = z['pair_indices']
             pos = np.searchsorted(t, times)
             np.testing.assert_array_equal(t[pos], times)
@@ -57,13 +57,13 @@ def candidate_rgb(native, aligned, pivot, out):
         for i,t in enumerate(times):
             if np.isfinite(xyz[i,:3]).all():
                 xy[int(t),side] = xyz[i]
-    records = {h:{} for h in HANDS}
+    records = {h:{} for h in hands}
     for c, cam in enumerate(cams):
         capture = video(native,c)
         try:
             for t in sorted({t for t,s in xy}):
                 frame = decode(capture,int(rows[t][f'camera{c}_frame_index']))
-                for side,h in enumerate(HANDS):
+                for side,h in indexed(hands):
                     if (t,side) not in xy:
                         continue
                     pixels = project(xy[t,side], rt[c], cam, side)
@@ -205,9 +205,10 @@ def evaluate_hand(group, hand, aligned,pivot,motion, rgb, signed):
 def run(root,group,out,historical=False):
     out.mkdir(parents=True,exist_ok=True)
     native,aligned,pivot,motion=layout(root,group,historical)
-    rgb=candidate_rgb(native,aligned,pivot,out)
+    hands=SIDES if historical else from_root(root)
+    rgb=candidate_rgb(native,aligned,pivot,out,hands)
     signed=WORK/'signed_labels_20261120'/group if historical else None
-    results={h:evaluate_hand(group,h,aligned,pivot,motion,rgb[h],signed) for h in HANDS}
+    results={h:evaluate_hand(group,h,aligned,pivot,motion,rgb[h],signed) for h in hands}
     write_json(out/'selection.json',dict(group=group,historical_evaluation=historical,hands=results))
     print(group,[(h,v['status'],v.get('sync'),v.get('baseline'),v.get('historical')) for h,v in results.items()],flush=True)
     return results

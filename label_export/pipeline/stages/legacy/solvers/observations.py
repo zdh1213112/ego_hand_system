@@ -57,11 +57,11 @@ def read_rgb(cap, index):
 def optical(group):
     path, cams, transforms, rows = geometry(group)
     inputs = {}
-    for side, hand in enumerate(HANDS):
+    for side, hand in case.indexed(case.hands):
         with np.load(OUT / group / hand / "before.npz") as z:
             inputs[side] = {int(t): (target[4:], valid[4:]) for t, target, valid in
                             zip(z["times"], z["target24"], z["marker_valid"])}
-    selected = sorted(set(inputs[0]) | set(inputs[1]))
+    selected = sorted({t for track in inputs.values() for t in track})
     spots = []
     for c, cal in enumerate(cams):
         cap = cv2.VideoCapture(str(path / "cameras" / f"camera{c}" / "video.mp4"), cv2.CAP_FFMPEG,

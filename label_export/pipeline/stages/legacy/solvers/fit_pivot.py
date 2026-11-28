@@ -264,7 +264,7 @@ def main():
     model = import_mano(EGO / "third_party/MANO").load(model_path=str(EGO / "models/mano"), is_rhand=True,
         use_pca=True, num_pca_comps=45, flat_hand_mean=False, batch_size=1).to(device).eval().requires_grad_(False)
     for group in args.groups:
-        for hand in HANDS:
+        for hand in case.hands:
             root = OUT if args.interval is None else OUT / f"sequence_{args.interval[0]}_{args.interval[1]}"
             folder = root / group / hand
             folder.mkdir(parents=True, exist_ok=True)

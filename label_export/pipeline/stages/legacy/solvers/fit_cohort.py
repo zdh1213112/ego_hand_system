@@ -11,7 +11,7 @@ def fit_group(group):
     reference=dest/'reference'
     if (dest/'bounded/summary.json').is_file():
         return
-    if not all((reference/'final'/f'{h}_pilot.npz').is_file() for h in ('left','right')):
+    if not all((reference/'final'/f'{h}_pilot.npz').is_file() for h in case.hands):
         raise FileNotFoundError(reference)
     scratch=dest/'bounded.partial'
     if scratch.exists():
