@@ -70,6 +70,11 @@ def provenance(repo, cfg, name, hands, weights, observation, seed, placement, si
     overrides=cfg.get('overrides',{})
     if not isinstance(overrides,dict) or set(overrides)-{'parameters','single_hand','runtime'}:
         raise ValueError('overrides accepts parameters, single_hand, and runtime')
+    from recordings import mcp_settings
+    selection = dict(prior_config or {}, id=name, parameters=overrides.get("parameters", {}))
+    mcp_mode = mcp_settings.mode(selection)
+    if len(hands) == 1 and mcp_mode != "fixed":
+        raise ValueError("Automatic MCP calibration requires the dual-hand pipeline")
     per_rec=defaults.get('legacy_recording_overrides',{}).get(name,{})
     effective,_=merge(defaults,per_rec)
     editable={k:v for k,v in effective.items() if k not in ('fit_method','gate_holdout_policy','wilor_gate','optical_holdout_camera','holdout_in_image_alignment','batched_window_fit','legacy_recording_overrides','native_tool_roots','training_mano_directory','holdout_by_time')}
@@ -91,6 +96,14 @@ def provenance(repo, cfg, name, hands, weights, observation, seed, placement, si
     if sync_mode != effective["sync_mode"]:
         delta["parameters.sync_mode"] = {"signed":effective["sync_mode"], "effective":sync_mode}
     params["sync_mode"] = sync_mode
+    params["mcp_out_mode"] = mcp_mode
+    params["mcp_out_mm"] = mcp_settings.amounts(selection, defaults)
+    if mcp_mode != "fixed":
+        delta["parameters.mcp_out_mode"] = {"signed": "fixed", "effective": mcp_mode}
+        for hand, amount in params["mcp_out_mm"].items():
+            fixed = effective["mcp_out_mm"][hand]
+            if amount != fixed:
+                delta[f"parameters.mcp_out_mm.{hand}"] = {"signed": fixed, "effective": amount}
     params.update(prior)
     changes.update(delta)
     effective.update(params)

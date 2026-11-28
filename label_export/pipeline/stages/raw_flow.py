@@ -68,7 +68,13 @@ def run(i,cfg,root):
         phase('cuff');phase('anatomy')
         return [work/'direction_acceptance_20261119'/g/'distal_anatomy'/(h+'.npz') for h in ('left','right')]
     if i==8:
-        phase('mcp');return [work/'mcp_outward_20261119'/g/'final'/(h+'.npz') for h in ('left','right')]
+        from recordings.mcp_settings import mode
+        phase('mcp')
+        files = [work/'mcp_outward_20261119'/g/'final'/(h+'.npz') for h in ('left','right')]
+        policy = mode(cfg)
+        if policy != 'fixed':
+            files.extend(root/'review'/f'mcp_{policy}_{h}.json' for h in ('left','right'))
+        return files
     if i==9:
         run_phase('raw_export.py',case,'bundle')
         return [root/'sequence.npz',root/'geometry_input'/g/'decisions/pose_screen.json']

@@ -105,6 +105,10 @@ def run(args):
     os.environ.update(batched_fit.environment(batched_fit.resolve(cfg)))
     from recordings import pose_settings
     defaults_for_case = {**defaults, **defaults.get('legacy_recording_overrides', {}).get(cfg['id'], {})}
+    from recordings import mcp_settings
+    mcp_mode = mcp_settings.mode(cfg)
+    if mcp_mode != 'fixed':
+        cfg.setdefault('parameters', {})['mcp_out_mode'] = mcp_mode
     prior = pose_settings.resolve(cfg, defaults_for_case)
     os.environ.update(pose_settings.environment(prior))
     parameters = cfg['parameters'] = {**cfg.get('parameters', {}), **prior}

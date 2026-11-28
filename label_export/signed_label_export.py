@@ -27,7 +27,7 @@ def run(args, profile, resolve_sources):
         raise ValueError("sdk_and_optics does not accept --wilor-observations")
     cfg = profile["label_pipeline"]
     if (
-        set(profile) - set(gate.OPTIONS) - {"sync_mode", "deterministic_contour", "fast_exact_pipeline", "fast_exact", "batched_window_fit", "batched_fit", "pose_prior", "prior_weight"} != {"schema_version", "label_pipeline"}
+        set(profile) - set(gate.OPTIONS) - {"mcp_out_mode", "sync_mode", "deterministic_contour", "fast_exact_pipeline", "fast_exact", "batched_window_fit", "batched_fit", "pose_prior", "prior_weight"} != {"schema_version", "label_pipeline"}
         or ("deterministic_contour" in profile and type(profile["deterministic_contour"]) is not bool)
         or profile["schema_version"] != 1
         or not isinstance(cfg, dict)
@@ -106,6 +106,7 @@ def run(args, profile, resolve_sources):
     if len(hands) == 1 and sync_mode != "imu_gyro":
         raise ValueError("Multimodal sync currently requires the native dual-hand pipeline")
     settings["sync_mode"] = sync_mode
+    settings["mcp_out_mode"] = actual["effective_parameters"]["mcp_out_mode"]
     actual["effective_parameters"].update(policy)
     from recordings import pose_settings
     prior = {key: actual["effective_parameters"][key] for key in ("pose_prior", "prior_weight")}
@@ -146,7 +147,13 @@ def run(args, profile, resolve_sources):
     runtime = actual["runtime_parameters"]
     for key, diff in actual["signed_parameter_differences"].items():
         print(f"[config] {key}: {diff['signed']} -> {diff['effective']}",flush=True)
+    fit_root = out / "fitting"
+    legacy = fit_root / "legacy" / name
+    from recordings import mcp_settings
     if args.resume or args.publish:
+        saved = json.loads((out/"settings.json").read_text()) if (out/"settings.json").is_file() else {}
+        if saved.get("effective_parameters", {}).get("mcp_out_decisions"):
+            mcp_settings.record_decisions(settings, legacy)
         if (
             not (out / "settings.json").is_file()
             or json.loads((out / "settings.json").read_text()) != settings
@@ -155,8 +162,6 @@ def run(args, profile, resolve_sources):
     elif out.exists():
         raise FileExistsError(f"Use a new --output, or --resume for an existing run: {out}")
     print(f"[label-export] {', '.join(hands)} | {mode} | {out}", flush=True)
-    fit_root = out / "fitting"
-    legacy = fit_root / "legacy" / name
     result = out / "optimized"
     if mode == "adaptive_wrist_v4":
         print(
@@ -291,8 +296,14 @@ def run(args, profile, resolve_sources):
             verify_exposure_clock=True,
         )
         if cfg.get("overrides",{}).get("parameters"):
-            config["parameters"] = {k:actual["effective_parameters"][k] for k in cfg["overrides"]["parameters"] if k!="v4"}
+            requested = cfg["overrides"]["parameters"]
+            config["parameters"] = {
+                key: requested[key] if key == "mcp_out_mm" else actual["effective_parameters"][key]
+                for key in requested if key != "v4"
+            }
         config.setdefault("parameters", {}).update(prior)
+        if actual["effective_parameters"]["mcp_out_mode"] != "fixed":
+            config["mcp_out_mode"] = actual["effective_parameters"]["mcp_out_mode"]
         if sync_mode != "imu_gyro":
             config["parameters"]["sync_mode"] = sync_mode
         if enabled:
@@ -307,6 +318,9 @@ def run(args, profile, resolve_sources):
         if fit_root.exists():
             cmd.append("--resume")
         compute(cmd, check=True, env=child_env)
+        if mcp_settings.mode(config) != "fixed":
+            mcp_settings.record_decisions(settings, legacy)
+            write_json(out / "settings.json", settings)
         compute(
             [sys.executable, "-Bu", str(PIPE / "v4/export.py"), "--settings", str(out/"settings.json"), str(legacy), str(result)], check=True, env=child_env
         )

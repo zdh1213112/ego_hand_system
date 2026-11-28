@@ -76,9 +76,21 @@ def main():
         for h in HANDS:observed.prepare(g,h)
         for h in HANDS:refine_distal.solve(g,h,preserve_anatomy=True)
     elif args.phase=='mcp':
+        sys.path.insert(0, str(case.assets.parent))
+        from recordings import mcp_settings
+        import yaml
+        policy = mcp_settings.mode(case.config)
+        defaults = yaml.safe_load((case.assets.parent / 'defaults.yaml').read_text())
+        targets = mcp_settings.amounts(case.config, defaults)
         study=fit_outward.HERE
         for h in HANDS:
-            amount=case.config.get('mcp_out_mm',case.params['mcp_out_mm']).get(h,case.params['mcp_out_mm'][h])
+            amount = targets[h]
+            if policy == 'auto_1dof':
+                from mcp_measure import measure
+                amount = measure(g, h, amount, case.root / 'review')['effective_mm']
+            elif policy == 'coarse_3tier':
+                from mcp_coarse import measure
+                amount = measure(g, h, amount, case.root / 'review')['effective_mm']
             fit_outward.run(g,h,'mild',target_mm=amount)
             preserve_pose.run(g,h);batch_constraints.run(g,h);tip_guard.run(g,h)
             if json.loads((study/g/'final'/f'{h}_tip_guard.json').read_text())['remaining']:
