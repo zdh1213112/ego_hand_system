@@ -46,9 +46,13 @@ def run(no,cfg,out):
         imu,=ego.glob('part0001/*_imu_part0001.csv')
         from label_export_settings import resolve_sync_mode
         mode=resolve_sync_mode(cfg)
-        optical=['--sync-mode',mode,'--optical-dataset',normalized,'--seed-alignment',cfg['initial_alignment']] if mode=='imu_accel_optical' else []
+        optical=['--sync-mode',mode,'--optical-dataset',normalized,'--seed-alignment',cfg['initial_alignment']] if mode!='imu_gyro' else []
         call(Path(__file__).with_name('synchronize.py'),'--ego-imu-csv',imu,'--nokov-csv',nokov/'nokov_rigid_bodies.csv','--rigid-body','orbbec_ego4','--nokov-time-field','device_timestamp_raw','--nokov-time-scale','0.001','--output-dir',sync,'--no-plot',*optical)
-        return [normalized/'multiview_frames.csv',sync/'imu_nokov_sync.json']
+        outputs = [normalized/'multiview_frames.csv', sync/'imu_nokov_sync.json']
+        if mode == 'auto_fallback':
+            from .synchronize import SYNC_SELECTION
+            outputs.append(sync / SYNC_SELECTION)
+        return outputs
     if no==3:
         call(EGO/'scripts/align_native_dual_nokov.py','--dataset',normalized,'--nokov',nokov,'--sync',sync/'imu_nokov_sync.json','--seed-alignment',cfg['initial_alignment'],'--output',align)
         call(EGO/'scripts/native_fourview_alignment.py','--dataset',normalized,'--aligned-nokov',align/'aligned_nokov21.npz','--seed-alignment',align/'dual_alignment.json','--max-calibration-frames','180','--output',data/'fourview_alignment')

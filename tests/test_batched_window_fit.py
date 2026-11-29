@@ -59,7 +59,7 @@ def test_freeze_keeps_parameters_and_momentum_still():
     assert steps==[100,102] and torch.equal(vals[0][0],x[0])
 
 
-@pytest.mark.parametrize('name',['native_nokov_v4','native_nokov_v4_det','native_nokov_v4_det_fast'])
+@pytest.mark.parametrize('name',['native_nokov_v4_legacy_wilor','native_nokov_v4_det','native_nokov_v4_det_fast'])
 def test_previous_profiles_keep_candidate_off(name):
     p=json.loads((ROOT/'configs'/(name+'.json')).read_text())
     assert not any(resolve(p)['batched_fit'].values())

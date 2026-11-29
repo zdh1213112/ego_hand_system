@@ -104,7 +104,9 @@ def run(args, profile, resolve_sources):
     )
     if not full_fit and (physical or policy["optical_holdout_camera"]):
         raise ValueError("Optical holdout requires the dual-hand pipeline")
-    actual = provenance(REPO,cfg,name,hands,weights,obs,seed,placement,single_config,profile.get("deterministic_contour"), physical, profile)
+    deterministic = profile.get("deterministic_contour", cfg.get("overrides", {}).get("parameters", {}).get("deterministic_contour", False))
+    execution_profile = {"sync_mode": "imu_gyro", **profile} if "sync_mode" not in cfg.get("overrides", {}).get("parameters", {}) else profile
+    actual = provenance(REPO,cfg,name,hands,weights,obs,seed,placement,single_config,deterministic,physical,execution_profile)
     sync_mode = actual["effective_parameters"]["sync_mode"]
     if not full_fit and sync_mode != "imu_gyro":
         raise ValueError("Multimodal sync currently requires the native dual-hand pipeline")
@@ -157,14 +159,19 @@ def run(args, profile, resolve_sources):
         saved = json.loads((out/"settings.json").read_text()) if (out/"settings.json").is_file() else {}
         if saved.get("effective_parameters", {}).get("mcp_out_decisions"):
             mcp_settings.record_decisions(settings, legacy)
+        saved.pop("manual_review_warning", None)
+        saved.pop("quality_alerts", None)
+        saved.pop("effective_sync_mode", None)
         if (
             not (out / "settings.json").is_file()
-            or json.loads((out / "settings.json").read_text()) != settings
+            or saved != settings
         ):
             raise ValueError("--resume requires matching recording, method, observations and settings")
     elif out.exists():
         raise FileExistsError(f"Use a new --output, or --resume for an existing run: {out}")
     print(f"[label-export] {', '.join(hands)} | {mode} | {out}", flush=True)
+    if "requested_sync_mode" in settings:
+        print(f"[sync] {name}: {settings['requested_sync_mode']} uses signed mode {sync_mode}", flush=True)
     result = out / "optimized"
     if mode == "adaptive_wrist_v4":
         print(
@@ -308,10 +315,8 @@ def run(args, profile, resolve_sources):
         config.setdefault("parameters", {}).update(prior)
         if actual["effective_parameters"]["mcp_out_mode"] != "fixed":
             config["mcp_out_mode"] = actual["effective_parameters"]["mcp_out_mode"]
-        if sync_mode != "imu_gyro":
-            config["parameters"]["sync_mode"] = sync_mode
-        if enabled:
-            config["deterministic_contour"] = True
+        config["parameters"]["sync_mode"] = sync_mode
+        config["deterministic_contour"] = enabled
         if fast["fast_exact_pipeline"]:
             config.update(fast)
         if batched["batched_window_fit"]:
@@ -324,11 +329,30 @@ def run(args, profile, resolve_sources):
         if fit_root.exists():
             cmd.append("--resume")
         compute(cmd, check=True, env=child_env)
+        if sync_mode == "auto_fallback":
+            from stages.synchronize import SYNC_SELECTION
+            sync = legacy / "native/processed/alignment/synchronization" / SYNC_SELECTION
+            settings["effective_sync_mode"] = json.loads(sync.read_text())["effective_sync_mode"]
+            write_json(out / "settings.json", settings)
+        elif "requested_sync_mode" in settings:
+            settings["effective_sync_mode"] = sync_mode
+            write_json(out / "settings.json", settings)
         if mcp_settings.mode(config) != "fixed":
             mcp_settings.record_decisions(settings, legacy)
             write_json(out / "settings.json", settings)
         compute(
             [sys.executable, "-Bu", str(PIPE / "v4/export.py"), "--settings", str(out/"settings.json"), str(legacy), str(result)], check=True, env=child_env
         )
+        alert_path = result / "review/quality_alerts.json"
+        if alert_path.is_file():
+            alerts = json.loads(alert_path.read_text())
+            settings["manual_review_warning"] = alerts["manual_review_warning"]
+            settings["quality_alerts"] = {
+                key: alerts[key] for key in ("alerts", "unavailable_metrics")
+            }
+            write_json(out / "settings.json", settings)
+            reasons = ", ".join(f"{item['hand']}/{item['metric']}" for item in alerts["alerts"])
+            print(f"[quality] manual_review_warning={str(alerts['manual_review_warning']).lower()}"
+                  f"{' ' + reasons if reasons else ''} | {alert_path}", flush=True)
         print("[training labels]", result, flush=True)
         print("[final video]", result / "review/camera0_full.mp4", flush=True)

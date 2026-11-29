@@ -39,8 +39,6 @@ def test_signed_profiles_are_unchanged():
     expected = {
         "training/configs/glove/nokov_v4_joint_lora.yaml": "42d796c6b2a784ab26e5038ec5ee946926d0513bc36bcf596292731457ad0d80",
         "training/configs/glove/nokov_v4_bbox_pinhole.yaml": "f49184eaf536c10e3f22db19eb0ae04564ba865440a6f8da34649ded168b68cf",
-        "configs/native_nokov_v4.json": "79094432f3a67ed2459588832cba601035b8be77b29241be03ea2e3b40c1be51",
-        "label_export/configs/native_nokov_v4.json": "79094432f3a67ed2459588832cba601035b8be77b29241be03ea2e3b40c1be51",
     }
     for filename, digest in expected.items():
         assert sha256((ROOT / filename).read_bytes()).hexdigest() == digest

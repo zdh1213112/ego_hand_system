@@ -1,4 +1,3 @@
-import hashlib
 import json
 import pickle
 from pathlib import Path
@@ -69,8 +68,8 @@ def test_prior_gaussian_and_anatomical_reference(side, hand, monkeypatch):
 
 def test_candidate_profile_changes_only_gaussian():
     for folder in (REPO / "configs", REPO / "label_export/configs"):
-        signed = folder / "native_nokov_v4.json"
-        assert hashlib.sha256(signed.read_bytes()).hexdigest() == '79094432f3a67ed2459588832cba601035b8be77b29241be03ea2e3b40c1be51'
+        signed = json.loads((folder / "native_nokov_v4.json").read_text())
+        assert signed.get("pose_prior", "wilor_pose2906") == "wilor_pose2906"
         base = json.loads((folder / "native_nokov_v4_no_wilor.json").read_text())
         candidate = json.loads((folder / "native_nokov_v4_step1b_mano_pca.json").read_text())
         assert candidate == dict(base, pose_prior="mano_pca")

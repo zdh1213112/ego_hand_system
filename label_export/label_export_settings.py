@@ -55,9 +55,16 @@ def merge(base, overrides, prefix=''):
 def resolve_sync_mode(config, default="imu_gyro"):
     nested = config.get("parameters", {})
     mode = config.get("sync_mode", nested.get("sync_mode", default))
-    if mode not in ("imu_gyro", "imu_accel_optical") or nested.get("sync_mode", mode) != mode:
+    if mode not in ("imu_gyro", "imu_accel_optical", "auto_fallback") or nested.get("sync_mode", mode) != mode:
         raise ValueError("Unknown or conflicting sync_mode")
     return mode
+
+
+def recording_sync_mode(requested, recording_overrides):
+    """Apply a signed recording lock only when automatic selection was requested."""
+    if requested == "auto_fallback" and "sync_mode" in recording_overrides:
+        return resolve_sync_mode(recording_overrides)
+    return requested
 
 
 def provenance(repo, cfg, name, hands, weights, observation, seed, placement, single, deterministic_contour=None, physical_gate=False, prior_config=None):
@@ -88,14 +95,18 @@ def provenance(repo, cfg, name, hands, weights, observation, seed, placement, si
         if 'deterministic_contour' in overrides.get('parameters', {}) and params['deterministic_contour'] != deterministic_contour:
             raise ValueError('Conflicting deterministic_contour settings')
         params['deterministic_contour'] = deterministic_contour
-        if deterministic_contour:
-            delta['parameters.deterministic_contour'] = {'signed':False, 'effective':True}
+        if effective['deterministic_contour'] != deterministic_contour:
+            delta['parameters.deterministic_contour'] = {
+                'signed': effective['deterministic_contour'], 'effective': deterministic_contour}
     from recordings import pose_settings
     prior = pose_settings.resolve({**(prior_config or {}), "parameters": overrides.get("parameters", {})}, params)
     for key, value in prior.items():
         if value != effective[key]:
             delta[f"parameters.{key}"] = {"signed": effective[key], "effective": value}
-    sync_mode = resolve_sync_mode({**(prior_config or {}), "parameters": overrides.get("parameters", {})}, params["sync_mode"])
+    requested_sync = resolve_sync_mode(
+        {**(prior_config or {}), "parameters": overrides.get("parameters", {})}, defaults["sync_mode"]
+    )
+    sync_mode = recording_sync_mode(requested_sync, per_rec)
     if sync_mode != effective["sync_mode"]:
         delta["parameters.sync_mode"] = {"signed":effective["sync_mode"], "effective":sync_mode}
     params["sync_mode"] = sync_mode
@@ -150,6 +161,7 @@ def provenance(repo, cfg, name, hands, weights, observation, seed, placement, si
     if full_fit and prior["pose_prior"] == "mano_pca":
         prior_assets = [repo / "models/mano/MANO_LEFT.pkl", pipe / "assets/thumb_cmc_reference_poses.npz"]
     return dict(defaults=dict(path=str(default_path),sha256=sha(default_path),values=defaults),
+                **({"requested_sync_mode": requested_sync} if sync_mode != requested_sync else {}),
                 effective_parameters=effective,single_hand_parameters=temporal,runtime_parameters=runtime,
                 signed_parameter_differences=changes,observation_weights=model_files,
                 external_observation_sha256=sha(observation) if observation else None,

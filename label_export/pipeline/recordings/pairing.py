@@ -77,7 +77,7 @@ def evidence(ego,sessions,dest,sync_mode="imu_gyro",seed=None):
     out=dest/'pairing'/rec
     out.mkdir(parents=True,exist_ok=True)
     source=['--ego-mcap',str(mcap),'--imu-topic','/imu']
-    if sync_mode=='imu_accel_optical':
+    if sync_mode!='imu_gyro':
         imu,native=optical_inputs(ego,session,out)
         source=['--ego-imu-csv',str(imu),'--sync-mode',sync_mode,'--optical-dataset',str(native),'--seed-alignment',str(seed)]
     with (out/'sync.log').open('w') as log:

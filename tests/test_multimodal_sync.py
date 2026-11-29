@@ -30,10 +30,69 @@ def test_default_clock_and_configuration(monkeypatch):
         resolve_sync_mode({"parameters": {"sync_mode": "imu_accel_optical"}})
         == "imu_accel_optical"
     )
+    assert resolve_sync_mode({"sync_mode": "auto_fallback"}) == "auto_fallback"
     with pytest.raises(ValueError, match="sync_mode"):
         resolve_sync_mode(
             {"sync_mode": "imu_gyro", "parameters": {"sync_mode": "imu_accel_optical"}}
         )
+
+
+@pytest.mark.parametrize("gyro", ["strong", "usable", "weak", "failed"])
+def test_auto_fallback_keeps_gyro_bytes_or_runs_multimodal(tmp_path, monkeypatch, gyro):
+    import argparse
+
+    gyro_body = json.dumps({"status": "ok", "confidence": gyro, "time_mapping": {"b_s": 3.9570822139136466}})
+    optical_body = json.dumps({"status": "ok", "confidence": "strong", "time_mapping": {"b_s": 1.283307}})
+    calls = []
+
+    def fake(args, *, announce=True):
+        calls.append(args.sync_mode)
+        if args.sync_mode == "imu_gyro" and gyro == "failed":
+            return 2
+        text = gyro_body if args.sync_mode == "imu_gyro" else optical_body
+        (args.output_dir / "imu_nokov_sync.json").write_text(text)
+        (args.output_dir / "imu_nokov_aligned_signals.csv").write_text(args.sync_mode)
+        return 0
+
+    monkeypatch.setattr(synchronize, "synchronize", fake)
+    args = argparse.Namespace(sync_mode="auto_fallback", output_dir=tmp_path)
+    assert synchronize.synchronize_auto(args) == 0
+    expected = ["imu_gyro"] if gyro == "strong" else ["imu_gyro", "imu_accel_optical"]
+    assert calls == expected
+    decision = json.loads((tmp_path / synchronize.SYNC_SELECTION).read_text())
+    assert decision["gyro_confidence"] == gyro
+    assert decision["sync_mode"] == "auto_fallback"
+    assert decision["effective_sync_mode"] == expected[-1]
+    assert (tmp_path / "imu_nokov_sync.json").read_text() == (gyro_body if gyro == "strong" else optical_body)
+    assert (tmp_path / "imu_nokov_aligned_signals.csv").read_text() == expected[-1]
+
+
+def test_signed_recording_sync_lock_reaches_public_pipeline(tmp_path, monkeypatch):
+    import yaml
+    from unittest.mock import patch
+    from label_export_settings import recording_sync_mode
+    from test_signed_label_export import paired, public_cli
+
+    source = tmp_path / "pair_20261111_191855"
+    paired(tmp_path, ["right"]).rename(source)
+    profile = ROOT / "label_export/configs/native_nokov_v4_unified_single.json"
+    config = json.loads(profile.read_text())
+    config["sync_mode"] = "auto_fallback"
+    for key in ("seed_alignment", "marker_placement", "single_hand_config"):
+        config["label_pipeline"][key] = str(profile.parent / config["label_pipeline"][key])
+    experiment = tmp_path / "cutover.json"
+    experiment.write_text(json.dumps(config))
+    out = tmp_path / "out"
+    with patch("signed_label_export.subprocess.run"):
+        public_cli(monkeypatch, source, out, "--optimization-config", experiment)
+        public_cli(monkeypatch, source, out, "--optimization-config", experiment, "--resume")
+    recording = yaml.safe_load((out / "recording.yaml").read_text())
+    settings = json.loads((out / "settings.json").read_text())
+    assert recording["sync_mode"] == recording["parameters"]["sync_mode"] == "imu_accel_optical"
+    assert settings["requested_sync_mode"] == "auto_fallback"
+    assert settings["effective_sync_mode"] == "imu_accel_optical"
+    assert recording_sync_mode("imu_gyro", {"sync_mode": "imu_accel_optical"}) == "imu_gyro"
+    assert recording_sync_mode("auto_fallback", {}) == "auto_fallback"
 
 
 def test_flat_and_periodic_optical_evidence_cannot_rescue():
@@ -167,7 +226,8 @@ def test_accelerometer_candidate_responds_to_physical_shift():
     assert abs(peak["b_s"] - b) < 0.015 and peak["correlation"] > 0.95
 
 
-def test_signed_entry_records_effective_sync_mode(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", ["imu_accel_optical", "auto_fallback"])
+def test_signed_entry_records_effective_sync_mode(tmp_path, monkeypatch, mode):
     import yaml
     from unittest.mock import patch
     from test_signed_label_export import paired, public_cli
@@ -175,7 +235,7 @@ def test_signed_entry_records_effective_sync_mode(tmp_path, monkeypatch):
     pair = paired(tmp_path, ["left", "right"])
     profile = ROOT / "label_export/configs/native_nokov_v4_no_wilor.json"
     config = json.loads(profile.read_text())
-    config["sync_mode"] = "imu_accel_optical"
+    config["sync_mode"] = mode
     for key in ("seed_alignment", "marker_placement", "single_hand_config"):
         config["label_pipeline"][key] = str(
             profile.parent / config["label_pipeline"][key]
@@ -183,7 +243,15 @@ def test_signed_entry_records_effective_sync_mode(tmp_path, monkeypatch):
     experiment = tmp_path / "config.json"
     experiment.write_text(json.dumps(config))
     out = tmp_path / "export"
-    with patch("signed_label_export.subprocess.run"):
+    def finish_stage(command, **kwargs):
+        if mode == "auto_fallback" and Path(command[2]).name == "export_glove_labels.py":
+            sync_dir = out / "fitting/legacy" / pair.name / "native/processed/alignment/synchronization"
+            sync_dir.mkdir(parents=True)
+            (sync_dir / synchronize.SYNC_SELECTION).write_text(json.dumps({
+                "sync_mode": mode, "effective_sync_mode": "imu_gyro",
+            }))
+
+    with patch("signed_label_export.subprocess.run", side_effect=finish_stage):
         public_cli(monkeypatch, pair, out, "--optimization-config", experiment)
     cfg = yaml.safe_load((out / "recording.yaml").read_text())
     settings = json.loads((out / "settings.json").read_text())
@@ -191,8 +259,10 @@ def test_signed_entry_records_effective_sync_mode(tmp_path, monkeypatch):
         cfg["sync_mode"]
         == cfg["parameters"]["sync_mode"]
         == settings["effective_parameters"]["sync_mode"]
-        == "imu_accel_optical"
+        == mode
     )
+    if mode == "auto_fallback":
+        assert settings["effective_sync_mode"] == "imu_gyro"
 
 
 def test_sparse_optical_read_uses_exact_decoded_ordinals(monkeypatch):

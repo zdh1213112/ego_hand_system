@@ -101,7 +101,7 @@ def update_label(label, fit, i, image_size, cfg):
         label["bbox"] = enclosing
 
 
-def build(root, dst, final, cfg):
+def build(root, dst, final, cfg, alert_thresholds=None):
     case = setup(root / "records/raw_case.json")
     (dst / "labels").mkdir()
     (dst / "images").mkdir()
@@ -234,6 +234,13 @@ def build(root, dst, final, cfg):
         "dataset_profile.json",
         "review/camera0_full.mp4",
     ]
+    if alert_thresholds is not None:
+        from recordings.quality_alerts import collect
+
+        alerts = collect(root, dst, alert_thresholds)
+        alert_path = "review/quality_alerts.json"
+        write_json(dst / alert_path, alerts)
+        files.append(alert_path)
     proof = dict(
         version="v4",
         source=str(root),
@@ -336,7 +343,7 @@ def main(root, dest, requested_publish=False, settings=None):
         with tempfile.TemporaryDirectory(prefix=".v4-", dir=dest.parent) as tmp:
             # Keep staging and final dataset at the same depth for relative symlinks.
             staging = Path(tmp)
-            build(root, staging, dest, cfg)
+            build(root, staging, dest, cfg, params.get("quality_alerts"))
             staging.chmod(dest.parent.stat().st_mode & 0o777)
             staging.rename(dest)
 

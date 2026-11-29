@@ -69,12 +69,12 @@ def test_default_and_explicit_runtime(monkeypatch):
     monkeypatch.syspath_prepend(str(PIPE))
     from determinism.solver_determinism import child_environment
     defaults = yaml.safe_load((PIPE / 'defaults.yaml').read_text())
-    assert defaults['deterministic_contour'] is False
+    assert defaults['deterministic_contour'] is True
     for base in (REPO / 'configs', REPO / 'label_export/configs'):
         signed = json.loads((base / 'native_nokov_v4.json').read_text())
-        candidate = json.loads((base / 'native_nokov_v4_det.json').read_text())
-        assert signed.get('deterministic_contour', defaults['deterministic_contour']) is False
-        assert candidate == dict(signed, deterministic_contour=True)
+        rollback = json.loads((base / 'native_nokov_v4_legacy_wilor.json').read_text())
+        assert signed['deterministic_contour'] is True
+        assert rollback['deterministic_contour'] is False
     check = """import os, torch
 assert os.environ['CUBLAS_WORKSPACE_CONFIG'] == ':4096:8'
 assert torch.are_deterministic_algorithms_enabled() and not torch.is_deterministic_algorithms_warn_only_enabled()

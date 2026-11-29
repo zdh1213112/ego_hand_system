@@ -1,11 +1,18 @@
 fit_method: legacy
-sync_mode: imu_gyro
-wilor_gate: wilor_v2
-gate_holdout_policy: none
+sync_mode: auto_fallback
+wilor_gate: sdk_and_optics
+gate_holdout_policy: per_frame_cycle
 optical_holdout_camera: null
 holdout_in_image_alignment: true
-deterministic_contour: false
-batched_window_fit: false
+deterministic_contour: true
+fast_exact_pipeline: true
+batched_window_fit: true
+batched_fit:
+  odd_even_windows: false
+  early_stopping: false
+  compiled_step: false
+  fast_alignment_solver: false
+  skip_unused_seed_exports: true
 sample_stride: 4                # run_joint_refit_recording.py, 005 calibration in pipeline section 2
 joint_limit_weight: 0.05        # cohort.py:62, round 1
 min_markers_per_finger: 3       # cohort.py:89, round 1
@@ -16,16 +23,26 @@ mount_bounds_mm: [-2, 8]        # rounds.py, wide3 round 5
 thumb_mount_bounds_mm: [-4, 10] # fit_wide.py, wide3 round 5
 pose_prior: wilor_pose2906
 prior_weight: {left: 0.03, right: 0.3}  # anatomy_mounts/rounds.py WEIGHTS
-single_hand_pipeline: single_hand_temporal
+single_hand_pipeline: unified_v4
 mcp_out_mode: fixed
 mcp_out_mm: {left: 1.5, right: 3.0}     # fit_outward.py:35, round 7
-legacy_recording_overrides: {group_009: {mcp_out_mm: {right: 1.8}}}  # round 7 signed right-hand exception
+legacy_recording_overrides:
+  group_009: {mcp_out_mm: {right: 1.8}}  # round 7 signed right-hand exception
+  pair_20261111_191855: {sync_mode: imu_accel_optical}  # Step 4 signed timing under auto_fallback
 surface_median_mm: 2.5          # soft35 common.gate_and_errors
 surface_max_mm: 8.0             # soft35 common.gate_and_errors
 occlusion_limit: 0.30           # export_hands.py:113, round 10
 train_ratio: 0.9                # build_splits.py:10
 holdout_by_time: true           # build_splits.py:10
 split_seed: 42                  # build_splits.py:10
+quality_alerts:
+  min_surface_pass_ratio: 0.94
+  max_tip_guard_ratio: 0.07
+  max_held_median_px: 5.0
+  max_held_p95_px: 11.5
+  # Each fitted hand pose contributes up to four exportable camera exposures.
+  # Signed recordings used in the audit begin at 63.4% camera coverage.
+  min_export_coverage_ratio: 0.63
 # Unmodified upstream native fitting programs load these production modules themselves.
 native_tool_roots:
   - nokov_ego_hand_validation/integration/pipeline

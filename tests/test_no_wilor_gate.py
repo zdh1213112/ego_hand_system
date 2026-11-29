@@ -34,7 +34,7 @@ def test_public_export_has_no_observation_dependencies(tmp_path,monkeypatch):
         assert launch.call_count==2
     actual=json.loads((out/'settings.json').read_text())['effective_parameters']
     assert gate.resolve(actual)==dict(wilor_gate='sdk_and_optics',gate_holdout_policy='per_frame_cycle', optical_holdout_camera=None,holdout_in_image_alignment=True)
-    assert gate.resolve(json.loads((REPO/'configs/native_nokov_v4.json').read_text()))==gate.OPTIONS
+    assert gate.resolve(json.loads((REPO/'configs/native_nokov_v4_legacy_wilor.json').read_text()))==gate.OPTIONS
 
 
 @pytest.mark.parametrize('mode',['clear','missing','ambiguity','merged','streak','backface'])

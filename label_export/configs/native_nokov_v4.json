@@ -12,5 +12,21 @@
     },
     "seed_alignment": "native_nokov_mount_seed.json",
     "overrides": {}
-  }
+  },
+  "deterministic_contour": true,
+  "fast_exact_pipeline": true,
+  "batched_window_fit": true,
+  "batched_fit": {
+    "odd_even_windows": false,
+    "early_stopping": false,
+    "compiled_step": false,
+    "fast_alignment_solver": false,
+    "skip_unused_seed_exports": true
+  },
+  "wilor_gate": "sdk_and_optics",
+  "gate_holdout_policy": "per_frame_cycle",
+  "optical_holdout_camera": null,
+  "mcp_out_mode": "fixed",
+  "sync_mode": "auto_fallback",
+  "single_hand_pipeline": "unified_v4"
 }

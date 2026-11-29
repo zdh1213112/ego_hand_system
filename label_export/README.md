@@ -4,7 +4,7 @@
 
 ## 从配对录制导出 v4 标签
 
-在 `ego_hand_system` 仓库根目录运行。把 `--recording` 换成已配对录制目录，显式指定 `label_export/configs/native_nokov_v4.json` 即可。程序读取本段 NOKOV 的手套描述，判断录到了哪只手。本次新建输出目录，并把实际生效的参数、权重 SHA-256、代码摘要及与签收参数的差异写入 `settings.json`。[显式配置](../label_export/configs/native_nokov_v4.json)
+在 `ego_hand_system` 仓库根目录运行。把 `--recording` 换成已配对录制目录，显式指定 `label_export/configs/native_nokov_v4.json`。程序从 NOKOV 手套描述识别实际录到的手。实际同步模式、拟合参数和资产摘要记录在 `settings.json`。[v4 配置](../label_export/configs/native_nokov_v4.json)
 
 ```bash
 bash label_export/export.sh \
@@ -15,30 +15,30 @@ bash label_export/export.sh \
 | 录制内容 | 实际执行的流程 | 训练格式标签，相对本次输出目录 |
 | --- | --- | --- |
 | 双手，各有完整 24 点手套定义 | 自适应双腕、解剖和 MCP 拟合，逐曝光导出，再对训练划分执行 v4 右小指修正和异常样本剔除 | `optimized/labels/`，读取 `optimized/train.jsonl` 和 `optimized/val.jsonl` |
-| 仅左手或仅右手 | 已有的 `native_nokov_temporal.json` 单手时序流程，执行 NOKOV 与 SDK 逐指拟合、关节约束和轮廓核对 | `optimized/dense/fit/final/export/merged/` |
+| 仅左手或仅右手 | 同一套 v4 流程，只拟合和导出录到的手。录到右手时执行右小指修正 | `optimized/labels/`，读取 `optimized/train.jsonl` 和 `optimized/val.jsonl` |
 
-例如本文的 `pair_20261111_191855` 只录到了右手，执行第二行。验证第一行时，将 `--recording` 指向你的双手录制目录，例如 `/你的/双手录制目录/183304`。终端会打印识别到的左右手、方法和输出位置，`settings.json` 会记录实际分支、配置内容和录制路径。默认在工作区 `work/<录制名>_labels_<时间>/` 新建输出。可用 `--output /你的/新目录` 指定位置，加 `--dry-run` 只检查输入并查看分支，中断后用相同配置和输出目录加 `--resume` 继续。
+新录制的 `auto_fallback` 先尝试陀螺仪同步。达到 `strong` 时保留陀螺仪时钟，否则使用加速度和四机亮斑复核。历史录制 `pair_20261111_191855` 沿用已签收的多模态同步。默认在工作区 `work/<录制名>_labels_<时间>/` 新建输出。可用 `--output /你的/新目录` 指定位置，加 `--dry-run` 检查输入，中断后用相同配置和输出目录加 `--resume` 继续。
 
 ### 两次需要核对的位置
 
-1. **第 06 步腕部参照**。双手腕带和原图证据充分时，程序分别自动签收参照并继续。扩大采样后仍缺证据时，程序停下，原因在 `fitting/legacy/<录制名>/review/adaptive_wrist/unusable.json`。请核对对应手的腕带观测及录制配对，必要时补采。足够的证据才会生成该腕参照。
-2. **最终数据集签收**。双手导出完成后，打开 `optimized/review/DATASET_REVIEW.md` 和整段视频。用户确认该版标签后才能另行执行 `--publish`。单手分支交付原生时序标签供查看。
+1. **第 06 步腕部参照**。程序用每只录到的手的腕带和原图证据自动选参照。扩大采样后仍缺证据时，停下等待核对，原因在 `fitting/legacy/<录制名>/review/adaptive_wrist/unusable.json`。
+2. **最终数据集签收**。打开 `optimized/review/DATASET_REVIEW.md`、整段视频和 `optimized/review/quality_alerts.json`。若 `manual_review_warning` 为 `true`，按报告核对对应手和异常指标。报警只提示复查，标签完整导出。确认后可另行执行 `--publish`。
 
 ### 本版实测范围
 
-从同一份第 12 步结果重建，183304 和 183959 的 599 份右小指修正标签逐字段相同。从原片新算时，183304 重新选取了双腕参照，保留了原签收曝光的 58.80%；191855 单手分支产出 4,414 份标签，通过 8/19 项解剖检查。新录制请按本段视频和验收记录判断能否用于训练。[两段整链路实测、差异与视频](../label_export/pipeline/VERIFY.md#round24-replay)
+从原片运行同一配置，183304 保留陀螺仪同步，导出 5,014 份。182952 自动切到多模态，导出 14,131 份。两段与各自签收版逐字段一致，左右手解剖检查均为 19/19。更早的 v4 配方另有历史回归记录。[历史回归](../label_export/pipeline/VERIFY.md#round24-replay)
 
 ### 覆盖签收参数
 
-保留同一入口，按需在所用 JSON 的 `label_pipeline.overrides` 下填写差异。默认 `{}` 使用签收参数。例如 `{"parameters":{"v4":{"fit":{"max_tip_displacement_mm":2.5}}}}` 只修改双手分支右小指内部指尖预算。单手逐指参数放在 `single_hand`，计算批大小等放在 `runtime`。终端逐项打印旧值和新值，`settings.json` 保存默认表及其 SHA、最终取值、观测权重路径和 SHA、代码文件摘要。单手或外部观测的权重使用情况见 `observation_weights.*.used`。算法参数使用 JSON 覆盖，输入和输出路径仍由命令指定。
+保留同一入口，按需在所用 JSON 的 `label_pipeline.overrides` 下填写差异。默认 `{}` 使用签收参数。例如 `{"parameters":{"v4":{"fit":{"max_tip_displacement_mm":2.5}}}}` 只修改 v4 的右小指内部指尖预算。旧版单手时序分支的逐指参数放在 `single_hand`，计算批大小等放在 `runtime`。终端逐项打印旧值和新值，`settings.json` 保存最终取值、动态观测权重使用状态和代码摘要。
 
 ### 换机器后需要的输入
 
 - 在仓库旁检出 `nokov_ego_hand_validation`，在本仓库 `output/dependencies/nvdiffrast_runtime/` 安装原生光栅器。标定工具位于 `label_export/pipeline/calibration/`，训练读取器位于 `training/`。使用 `ego-hand` 环境，或设置 `EGO_NATIVE_PYTHON` 指向该环境的 Python。双手拟合使用 CUDA。拟合和训练读取所用的 MANO 模型必须匹配。[依赖和默认参数](../label_export/pipeline/defaults.yaml)
 - 一个录制目录含一个 `EGO*/part0001/` 和一个 `session*/nokov/`。支持四机 MCAP，也支持四路原始 MP4、对应 PTS 及 IMU CSV。保留该次录制的相机标定、NOKOV 刚体、手部骨架、marker 和手套描述。配置自带 11 月 9 日设备安装初值，重新安装设备后在 JSON 的 `label_pipeline.seed_alignment` 指定新的初值。
-- 双手分支默认从当前录制生成同曝光 WiLoR 观测。检测器、WiLoR 基础权重、观测用 adapter 和模型配置的位置在 JSON 的 `observation_weights`，其中 `ego_hand_system/` 前缀定位到当前检出目录。检测器与基础权重放在 `models/wilor/`，观测专用的签收版 v2 adapter 放在 `models/wilor/observation_v2/best_trainable.pt`，模型配置位于 `training/pretrained_models/model_config.yaml`。部署推理使用的 v4 adapter 由推理命令单独指定。已有本段四机观测可加 `--wilor-observations /你的/native_wilor.npz`，拟合前会核对参考时戳和四路曝光帧号。模型文件与录制数据需要部署到目标机器。
+- 正式 v4 配方使用 SDK 骨链、NOKOV marker 和相机亮斑佐证，动态 WiLoR 权重为未使用。需要复跑旧流程时，将配置换成 `label_export/configs/native_nokov_v4_legacy_wilor.json`。旧配方的双手路径按 `observation_weights` 读取观测权重，也可传入本段已生成的 `--wilor-observations /你的/native_wilor.npz`。[旧版回退配置](../label_export/configs/native_nokov_v4_legacy_wilor.json)
 
-### 双手分支执行哪些优化
+### v4 执行哪些优化
 
 | 阶段 | 处理 |
 | --- | --- |
@@ -47,17 +47,18 @@ bash label_export/export.sh \
 | 06–07 | 左右手分别用三个同名腕带球、原图亮点和指尖位移自动选外旋参照。腕带与手掌分别拟合，五个指尖受位移约束，名义预算为 3.5 mm。指甲 marker 对应网格表面挂点。结合解剖先验修整拇指和四指的远端弯折。若腕部观测不足，原因写入 `review/adaptive_wrist/unusable.json`。 |
 | 08 | 在三维手掌坐标系中调整食、中、无名、小指 MCP，默认左手向外 1.5 mm、右手 3.0 mm。对指尖与指节角度逐指检查，历史 `group_009` 有独立签收参数。 |
 | 09–12 | 按手和曝光筛选表面残差、遮挡及孤立姿态，导出四机原图、MANO 参数、21 个三维关节与 778 个顶点。按录制时间留出末段约 10% 验证，核对训练读取器和鱼眼投影。中间签收页位于 `fitting/legacy/<录制名>/review/`。 |
-| v4 训练标签 | 在训练时段用指甲与远端 marker 修正右小指 PIP/DIP，以多视角实拍亮点或两种 NOKOV 配准复核，约束内部指尖位移在 3 mm 内。逐曝光排除 SDK 和多视角 WiLoR 同时缺乏支持的异常训练手姿，沿用原验证姿态。重算 MANO 几何和 KB 投影，读取最终 NPY 生成预览。 |
+| v4 训练标签 | 在训练时段用指甲与远端 marker 修正右小指 PIP/DIP，以多视角实拍亮点或两种 NOKOV 配准复核，约束内部指尖位移在 3 mm 内。逐曝光复核异常训练姿势的 SDK 与实拍亮斑证据，沿用原验证姿态。重算 MANO 几何和 KB 投影，读取最终 NPY 生成预览。 |
 
 实际求解参数与历史签收核验随代码提供。[逐阶段运行说明](../label_export/pipeline/README.md) · [默认参数](../label_export/pipeline/defaults.yaml) · [五段历史回归](../label_export/pipeline/VERIFY.md)
 
-### 查看、签收和取用双手结果
+### 查看、签收和取用 v4 结果
 
 | 要看什么 | 相对输出目录 |
 | --- | --- |
 | 本次配置及自动判定分支 | `settings.json`、`recording.yaml` |
 | 左右腕参照与测量依据 | `fitting/legacy/<录制名>/review/WRIST_REVIEW.md` |
 | **最终 v4 整段视频及验收页** | `optimized/review/camera0_full.mp4`、`optimized/review/DATASET_REVIEW.md` |
+| 表面拟合、指尖保护、留出亮斑、解剖与曝光覆盖报警 | `optimized/review/quality_alerts.json` |
 | 修正、剔除、划分数量，最终文件摘要 | `optimized/review/dataset_targets.json`、`optimized/rejected.jsonl`、`optimized/export_sha256.csv` |
 | MANO 回算、KB 重投影和训练读取 | `optimized/geometry_check.log`、`optimized/dataset_profile.json`、`optimized/loader_check.json` |
 
@@ -138,7 +139,7 @@ python training/assemble_joint_refit_trainset.py --work-root ../work \
   --output training/datasets/joint_refit_new
 ```
 
-每段末尾约 10% 时间留给验证。双手 v4 导出已包含本段训练和验证清单。用新数据训练时复制 v4 配方，将 `paths.dataset_root` 指向目标数据集并设置独立的输出目录。[训练命令](../training/README.md)
+每段末尾约 10% 时间留给验证。v4 导出包含本段训练和验证清单。用新数据训练时复制 v4 配方，将 `paths.dataset_root` 指向目标数据集并设置独立的输出目录。[训练命令](../training/README.md)
 
 标签里的 `approved_for_training` 仍然是 `false`。这只是人工确认标记，训练脚本不读它。
 

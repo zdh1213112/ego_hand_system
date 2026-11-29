@@ -20,9 +20,13 @@ import json
 import math
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import numpy as np
+
+SYNC_MODES = ("imu_gyro", "imu_accel_optical", "auto_fallback")
+SYNC_SELECTION = "sync_selection.json"
 
 
 def parse_args() -> argparse.Namespace:
@@ -59,7 +63,7 @@ def parse_args() -> argparse.Namespace:
         "--nokov-time-scale", type=float, default=None,
         help="seconds per NOKOV timestamp unit; defaults to 1e-9 for receive_*_ns",
     )
-    parser.add_argument("--sync-mode", choices=("imu_gyro", "imu_accel_optical"), default="imu_gyro")
+    parser.add_argument("--sync-mode", choices=SYNC_MODES, default="imu_gyro")
     parser.add_argument("--optical-dataset", type=Path, help="Normalized native four-camera exposures")
     parser.add_argument("--seed-alignment", type=Path, help="Head-to-camera0 rigid mount seed")
     parser.add_argument("--no-plot", action="store_true")
@@ -736,6 +740,46 @@ def save_plot(
 
 def main() -> int:
     args = parse_args()
+    return synchronize_auto(args) if args.sync_mode == "auto_fallback" else synchronize(args)
+
+
+def synchronize_auto(args: argparse.Namespace) -> int:
+    """Keep a strong gyro result byte-for-byte, or run the existing multimodal solver."""
+    output = args.output_dir.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".imu_gyro-", dir=output) as temporary:
+        probe = Path(temporary)
+        gyro_args = argparse.Namespace(**{**vars(args), "sync_mode": "imu_gyro", "output_dir": probe})
+        gyro_status = synchronize(gyro_args, announce=False)
+        gyro_result = json.loads((probe / "imu_nokov_sync.json").read_text()) if gyro_status == 0 else {}
+        confidence = gyro_result.get("confidence", "failed")
+        if confidence == "strong":
+            for path in probe.iterdir():
+                path.replace(output / path.name)
+            effective_mode = "imu_gyro"
+            status = 0
+            print(f"Sync result: {output / 'imu_nokov_sync.json'}")
+        else:
+            effective_mode = "imu_accel_optical"
+            optical_args = argparse.Namespace(**{**vars(args), "sync_mode": effective_mode})
+            status = synchronize(optical_args)
+    selection = {
+        "sync_mode": "auto_fallback",
+        "effective_sync_mode": effective_mode,
+        "gyro_confidence": confidence,
+        "gyro_b_s": gyro_result.get("time_mapping", {}).get("b_s"),
+        "status": "failed" if status else json.loads((output / "imu_nokov_sync.json").read_text())["status"],
+    }
+    # Keep this metadata out of the calibration JSON consumed by existing readers.
+    path = output / SYNC_SELECTION
+    partial = path.with_suffix(".tmp")
+    partial.write_text(json.dumps(selection, indent=2) + "\n", encoding="utf-8")
+    partial.replace(path)
+    print(f"[sync] {args.sync_mode}: {effective_mode} (gyro: {confidence})")
+    return status
+
+
+def synchronize(args: argparse.Namespace, *, announce: bool = True) -> int:
     if (
         args.resample_hz <= 0
         or args.max_offset_s <= 0
@@ -957,10 +1001,12 @@ def main() -> int:
             output / "imu_nokov_sync.png", ego_grid, ego_uniform,
             aligned_nokov, valid, offsets, correlations, offset_s,
         )
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+    if announce:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
     if plot_warning:
         print(f"[WARN] {plot_warning}")
-    print(f"Sync result: {json_path}")
+    if announce:
+        print(f"Sync result: {json_path}")
     return 0
 
 

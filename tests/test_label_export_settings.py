@@ -23,11 +23,15 @@ def test_configuration_overrides_are_persisted_and_forwarded(tmp_path, monkeypat
     }
     custom = tmp_path / "custom.json"
     custom.write_text(json.dumps(config))
-    obs = tmp_path / "obs.npz"
-    obs.touch()
     out = tmp_path / "result"
-    with patch("signed_label_export.subprocess.run") as launch:
-        public_cli(monkeypatch, root, out, "--optimization-config", custom, "--wilor-observations", obs)
+    def finish_stage(command, **kwargs):
+        if Path(command[2]).name == "export_glove_labels.py":
+            sync_dir = out / "fitting/legacy" / root.name / "native/processed/alignment/synchronization"
+            sync_dir.mkdir(parents=True)
+            (sync_dir / "sync_selection.json").write_text('{"effective_sync_mode":"imu_gyro"}')
+
+    with patch("signed_label_export.subprocess.run", side_effect=finish_stage) as launch:
+        public_cli(monkeypatch, root, out, "--optimization-config", custom)
     cfg = json.loads((out / "settings.json").read_text())
     assert cfg["effective_parameters"]["v4"]["fit"]["max_tip_displacement_mm"] == 2.5
     assert cfg["signed_parameter_differences"]["parameters.v4.fit.max_tip_displacement_mm"] == {
