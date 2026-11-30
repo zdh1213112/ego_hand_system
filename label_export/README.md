@@ -34,6 +34,9 @@ bash label_export/export.sh \
 
 第 4 步稳健恢复默认关闭。可在自定义 v4 JSON 顶层设置 `"step4_robust_recovery": true`，根据每手通过率、拟合残差和双手共同帧尝试补做有界标定。选择依据写入第 4 步的 `bounded/recovery_decision.json`。
 
+整段 MCP 自动选档默认关闭。可在自定义 v4 JSON 顶层或 `label_pipeline.overrides.parameters` 中设置 `"mcp_auto_select_on_alert": true`。启用后统一从左手 1.5 mm、右手 3.0 mm 起跑。只有生产质量检查报警的手才用同一份第 7 步产物补算其余两档。先按解剖通过项和工作相机亮斑、NOKOV 残差选档，再用独立留出相机复核。证据不足或退化时回退默认档，标记人工复核。最终标签仍从 `optimized/` 读取，选档和复核记录在 `optimized/review/mcp_auto_select.json`。
+
+
 ### 换机器后需要的输入
 
 - 在仓库旁检出 `nokov_ego_hand_validation`，在本仓库 `output/dependencies/nvdiffrast_runtime/` 安装原生光栅器。标定工具位于 `label_export/pipeline/calibration/`，训练读取器位于 `training/`。使用 `ego-hand` 环境，或设置 `EGO_NATIVE_PYTHON` 指向该环境的 Python。双手拟合使用 CUDA。拟合和训练读取所用的 MANO 模型必须匹配。[依赖和默认参数](../label_export/pipeline/defaults.yaml)

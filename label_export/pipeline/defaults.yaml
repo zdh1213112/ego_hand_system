@@ -25,6 +25,7 @@ pose_prior: wilor_pose2906
 prior_weight: {left: 0.03, right: 0.3}  # anatomy_mounts/rounds.py WEIGHTS
 single_hand_pipeline: unified_v4
 mcp_out_mode: fixed
+mcp_auto_select_on_alert: false
 mcp_out_mm: {left: 1.5, right: 3.0}     # fit_outward.py:35, round 7
 legacy_recording_overrides:
   group_009: {mcp_out_mm: {right: 1.8}}  # round 7 signed right-hand exception

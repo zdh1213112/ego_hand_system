@@ -264,12 +264,11 @@ def build(root, dst, final, cfg, alert_thresholds=None):
     print(json.dumps({k: v for k, v in proof.items() if k != "files"}), flush=True)
 
 
-def publish(dataset, proof):
+def publish(dataset, proof, release):
     sign = load(dataset / "review/dataset_signoff.json")
     target_sha = digest(dataset / "review/dataset_targets.json")
     if sign.get("approved") is not True or sign.get("sha256") != target_sha:
         raise ValueError("请先核对 optimized/review/DATASET_REVIEW.md，并签收该版本的 dataset_targets.json")
-    release = dataset.parent / "published"
     if release.exists():
         if load(release / "release.json")["target_sha256"] != target_sha:
             raise FileExistsError(release)
@@ -319,6 +318,7 @@ def main(root, dest, requested_publish=False, settings=None):
     policy=gate.resolve(params)
     os.environ.update(gate.environment(policy,os.environ))
     cfg = params["v4"]
+    release = dest.parent.resolve() / "published"
     root, dest = root.resolve(strict=True), dest.resolve()
     with (dest.parent / ".v4.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -336,7 +336,7 @@ def main(root, dest, requested_publish=False, settings=None):
                     if digest(dest / name) != sha:
                         raise ValueError(f"Changed v4 sample: {name}")
             if requested_publish:
-                publish(dest, proof)
+                publish(dest, proof, release)
             return
         if requested_publish:
             raise FileNotFoundError(dest / "review/dataset_targets.json")

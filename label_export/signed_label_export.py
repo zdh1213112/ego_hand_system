@@ -20,7 +20,7 @@ def run(args, profile, resolve_sources):
     sys.path.insert(0, str(PIPE))
     from export_glove_labels import save as write_json
 
-    from recordings import gate, wrist_stability
+    from recordings import gate, mcp_auto_select, wrist_stability
     policy = gate.resolve(profile)
     stability = wrist_stability.resolve(profile)
     physical = policy["wilor_gate"] == "sdk_and_optics"
@@ -28,7 +28,7 @@ def run(args, profile, resolve_sources):
         raise ValueError("sdk_and_optics does not accept --wilor-observations")
     cfg = profile["label_pipeline"]
     if (
-        set(profile) - set(gate.OPTIONS) - set(wrist_stability.OPTIONS) - {"single_hand_pipeline", "mcp_out_mode", "sync_mode", "deterministic_contour", "fast_exact_pipeline", "fast_exact", "batched_window_fit", "batched_fit", "pose_prior", "prior_weight"} != {"schema_version", "label_pipeline"}
+        set(profile) - set(gate.OPTIONS) - set(wrist_stability.OPTIONS) - {mcp_auto_select.OPTION, "single_hand_pipeline", "mcp_out_mode", "sync_mode", "deterministic_contour", "fast_exact_pipeline", "fast_exact", "batched_window_fit", "batched_fit", "pose_prior", "prior_weight"} != {"schema_version", "label_pipeline"}
         or ("deterministic_contour" in profile and type(profile["deterministic_contour"]) is not bool)
         or profile["schema_version"] != 1
         or not isinstance(cfg, dict)
@@ -110,6 +110,7 @@ def run(args, profile, resolve_sources):
     actual = provenance(REPO,cfg,name,hands,weights,obs,seed,placement,single_config,deterministic,physical,execution_profile)
     if stability.get("step4_robust_recovery") and not full_fit:
         raise ValueError("step4_robust_recovery requires the unified v4 fitting pipeline")
+    mcp_auto = actual["effective_parameters"][mcp_auto_select.OPTION]
     sync_mode = actual["effective_parameters"]["sync_mode"]
     if not full_fit and sync_mode != "imu_gyro":
         raise ValueError("Multimodal sync currently requires the native dual-hand pipeline")
@@ -166,6 +167,7 @@ def run(args, profile, resolve_sources):
             mcp_settings.record_decisions(settings, legacy)
         saved.pop("manual_review_warning", None)
         saved.pop("quality_alerts", None)
+        saved.pop("mcp_auto_select", None)
         saved.pop("effective_sync_mode", None)
         if (
             not (out / "settings.json").is_file()
@@ -194,8 +196,12 @@ def run(args, profile, resolve_sources):
     if args.publish:
         if mode != "adaptive_wrist_v4":
             raise ValueError("Publication requires the adaptive_wrist_v4 review")
+        source = legacy
+        if mcp_auto:
+            selected = mcp_auto_select.read(result / "review/mcp_auto_select.json")
+            source = Path(selected["selected_source"])
         compute(
-            [sys.executable, "-Bu", str(PIPE / "v4/export.py"), "--settings", str(out/"settings.json"), str(legacy), str(result), "--publish"],
+            [sys.executable, "-Bu", str(PIPE / "v4/export.py"), "--settings", str(out/"settings.json"), str(source), str(result), "--publish"],
             check=True, env=child_env,
         )
         print("[published]", out / "published", flush=True)
@@ -319,6 +325,9 @@ def run(args, profile, resolve_sources):
                 for key in requested if key != "v4"
             }
         config.setdefault("parameters", {}).update(prior)
+        if mcp_auto:
+            config["parameters"]["mcp_out_mm"] = actual["effective_parameters"]["mcp_out_mm"]
+            config["parameters"].pop(mcp_auto_select.OPTION, None)
         if actual["effective_parameters"]["mcp_out_mode"] != "fixed":
             config["mcp_out_mode"] = actual["effective_parameters"]["mcp_out_mode"]
         config["parameters"]["sync_mode"] = sync_mode
@@ -346,19 +355,41 @@ def run(args, profile, resolve_sources):
         if mcp_settings.mode(config) != "fixed":
             mcp_settings.record_decisions(settings, legacy)
             write_json(out / "settings.json", settings)
+        ranking = out / "mcp_auto_select"
+        base_result = ranking / "default/optimized" if mcp_auto else result
+        if mcp_auto:
+            base_result.parent.mkdir(parents=True, exist_ok=True)
         compute(
-            [sys.executable, "-Bu", str(PIPE / "v4/export.py"), "--settings", str(out/"settings.json"), str(legacy), str(result)], check=True, env=child_env
+            [sys.executable, "-Bu", str(PIPE / "v4/export.py"), "--settings", str(out/"settings.json"),
+             str(legacy), str(base_result)], check=True, env=child_env
         )
+        auto_proof = None
+        if mcp_auto:
+            from recordings.mcp_auto_evidence import Candidate
+            from recordings.mcp_auto_replay import replay
+
+            def alternative(amounts):
+                suffix = "_".join(f"{hand}-{mm:g}" for hand, mm in amounts.items())
+                return replay(legacy, ranking / suffix, settings, amounts, compute, child_env)
+
+            final, auto_proof = mcp_auto_select.coordinate(
+                name, hands, Candidate(legacy, base_result), ranking, alternative)
+            mcp_auto_select.install(final, auto_proof, out)
+            settings["mcp_auto_select"] = {
+                key: auto_proof[key] for key in ("final_mm", "replay_count", "manual_review_reasons")
+            }
+            print(f"[mcp-auto-select] {auto_proof['final_mm']} | {result / 'review/mcp_auto_select.json'}", flush=True)
         alert_path = result / "review/quality_alerts.json"
         if alert_path.is_file():
             alerts = json.loads(alert_path.read_text())
-            settings["manual_review_warning"] = alerts["manual_review_warning"]
+            warning = auto_proof["manual_review_warning"] if auto_proof else alerts["manual_review_warning"]
+            settings["manual_review_warning"] = warning
             settings["quality_alerts"] = {
                 key: alerts[key] for key in ("alerts", "unavailable_metrics")
             }
             write_json(out / "settings.json", settings)
             reasons = ", ".join(f"{item['hand']}/{item['metric']}" for item in alerts["alerts"])
-            print(f"[quality] manual_review_warning={str(alerts['manual_review_warning']).lower()}"
+            print(f"[quality] manual_review_warning={str(warning).lower()}"
                   f"{' ' + reasons if reasons else ''} | {alert_path}", flush=True)
         print("[training labels]", result, flush=True)
         print("[final video]", result / "review/camera0_full.mp4", flush=True)

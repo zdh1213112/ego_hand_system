@@ -1,0 +1,101 @@
+{
+  "schema": 1,
+  "frozen_at": "2026-11-29T17:06:22.491747+08:00",
+  "scope": "offline rank and validate only; separate signed production acceptance rules remain in force",
+  "candidate_mcp_out_mm": [
+    3.0,
+    1.5,
+    0.0
+  ],
+  "trigger": {
+    "right_default_mm": 3.0,
+    "left_default_mm": 1.5,
+    "condition": "one or more unmodified production quality_alerts for the hand being evaluated on its default candidate",
+    "no_alert": "return default immediately without replay or evaluation of alternatives",
+    "upstream": "all candidates share immutable Step 07 geometry, timing, wrist, and physical observation evidence; replay full Steps 08–13"
+  },
+  "eligibility": {
+    "minimum_passed_19": "default_passed_19",
+    "max_mean_hyper_delta_pp": 0.25,
+    "max_mean_zig_delta_pp": 0.25,
+    "tolerance_rationale": "each mean is a different anatomy failure statistic, both capped at half the existing 0.5 percentage-point per-item release margin as a conservative offline allowance; these fixed limits neither relax live quality_alerts nor authorize release",
+    "anatomy_source": "production signed_flex and flags on final training NPYs, one pose per synchronized hand; mean of 15 hyper rates including thumb CMC, and separately mean of five zig rates; passed_19 excludes thumb CMC"
+  },
+  "score": {
+    "sample_population": "all common valid frozen Step 07 pose times with usable working RGB evidence. Do not select by exported/surface-pass membership. Exclude all calibration held_sync and optical_sync timestamps. Use identical observation identities for all variants",
+    "work_view_mask": "read physical Step 07 right_observations.npz work_mask, discard any camera reserved by held_mask for any digit at that sync; if all four remain, reserve (sync+side)%4 as mcp_curve.work_cameras does; never use dots in removed views",
+    "marker_ids": [
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23
+    ],
+    "camera_min_frames": 6,
+    "min_cameras": 2,
+    "min_sync_frames": 12,
+    "work_px": "native KB projection of Step 08 final same-named marker surface points against frozen real working RGB bright spots, without fitting a per-camera correction; median over marks and working cameras within each sync, then median over syncs",
+    "nokov_mm": "Euclidean distance of Step 08 final predicted24 and target24, same-named valid HandOffset and 20 surface markers; median over available points per sync then median over the same syncs as the working RGB term",
+    "work_px_scale": 5.0,
+    "nokov_mm_scale": 2.5,
+    "weights": [
+      0.5,
+      0.5
+    ],
+    "formula": "0.5 * work_median_px / 5.0 + 0.5 * nokov_median_mm / 2.5",
+    "tie_within_minimum": 1e-06,
+    "auxiliary": [
+      "higher surface_pass_ratio",
+      "higher export_coverage_ratio",
+      "smaller absolute distance to default",
+      "higher MCP mm"
+    ],
+    "missing": "do not invent an observation or substitute held data; candidate with insufficient comparable work evidence is unrankable",
+    "offline_missing_variant": "evaluate only historically available tiers when explicitly requested (191855); disclose absent tiers and never claim a full sweep"
+  },
+  "post_selection_holdout": {
+    "input": "Step 12 held_all only after provisional winner is serialized; identical sync/camera/marker/subset observations restricted to common final exported syncs",
+    "bootstrap": {
+      "unit": "sync with replacement",
+      "replicates": 2000,
+      "seed": 20261129,
+      "ci": [
+        2.5,
+        97.5
+      ]
+    },
+    "minimum_paired_syncs": 12,
+    "max_median_degradation_px": 0.2,
+    "max_p95_degradation_px": 0.5,
+    "statistics": "paired spot delta median; frame-equal per-sync delta median; pooled difference of medians and P95; difference of medians of per-sync medians and P95s",
+    "reject": "any pooled or frame-equal metric lower 95% confidence bound exceeds its median/P95 tolerance, or not enough valid matched holdout frames/identities",
+    "on_reject": "return default and flag independent holdout failure; do not try runner-up or tune"
+  },
+  "escalate": [
+    "no usable non-default alternative through hardness and comparable working data",
+    "winner failed independent holdout and fell back",
+    "final candidate still triggers original quality_alerts (including another hand in the recording)"
+  ],
+  "history": {
+    "009_signed_MCP_mm_for_reference_only": 1.8,
+    "191855_archived_mm": [
+      3.0,
+      0.0
+    ]
+  }
+}
