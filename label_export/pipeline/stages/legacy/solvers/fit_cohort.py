@@ -5,6 +5,7 @@ import case_settings as case
 import time
 
 from cohort import HERE, CODE, OPT, run
+from recordings.wrist_stability import resolve
 
 def fit_group(group):
     dest=HERE/group
@@ -17,7 +18,8 @@ def fit_group(group):
     if scratch.exists():
         scratch.rename(dest/f'bounded.incomplete.{time.time_ns()}')
     opt=OPT[group]
+    recovery = ['--step4-robust-recovery'] if resolve(case.config).get('step4_robust_recovery') else []
     run(dest/'bounded.log',[CODE/'bounded_articulation.py','--selection',opt/'selection/selection.json',
         '--skeleton',opt/'skeleton/aligned_skeleton.npz','--calibrated',dest/'calibrated',
-        '--source',reference/'final','--recover-empty-recording','--output',scratch])
+        '--source',reference/'final','--recover-empty-recording',*recovery,'--output',scratch])
     scratch.rename(dest/'bounded')

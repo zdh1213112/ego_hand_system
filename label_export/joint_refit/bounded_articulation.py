@@ -210,18 +210,35 @@ def main():
                         help='refit the image-selected calibration poses within the same bounds before estimating sensor offsets')
     parser.add_argument('--recover-empty-recording', action='store_true',
                         help='repeat the fit with bounded calibration poses when the initial pass has no exportable hand times')
+    parser.add_argument('--step4-robust-recovery', action='store_true',
+                        help='try bounded anchor calibration when per-hand or shared evidence is weak')
     parser.add_argument('--device',default='cuda',choices=['cpu','cuda'])
     args = parser.parse_args()
     if args.batch_size<1 or args.steps<1:
         parser.error('batch-size and steps must be positive')
     solve(args)
-    if args.recover_empty_recording and not args.refit_calibration_anchors and not shared_times(args.output):
+    if args.refit_calibration_anchors:
+        return
+    if args.step4_robust_recovery:
+        from bounded_recovery import measure, rank, reasons, report
+
+        before = measure(args.output)
+        triggers = reasons(before)
+        recover = bool(triggers)
+    else:
+        recover = args.recover_empty_recording and not shared_times(args.output)
+    if recover:
         original = args.output
         args.output = original/'anchor_recovery'
         args.refit_calibration_anchors = True
         args.steps = max(args.steps, 140)
         solve(args)
-        if shared_times(args.output):
+        if args.step4_robust_recovery:
+            candidate = measure(args.output)
+            adopt = rank(candidate) > rank(before)
+        else:
+            adopt = bool(shared_times(args.output))
+        if adopt:
             initial = original/'initial_pass'
             initial.mkdir()
             for file in original.iterdir():
@@ -230,6 +247,10 @@ def main():
             for file in args.output.iterdir():
                 file.rename(original/file.name)
             args.output.rmdir()
+        args.output = original
+    if args.step4_robust_recovery:
+        report(args.output/'recovery_decision.json', before, candidate if recover else None,
+               triggers, 'recovery' if recover and adopt else 'initial')
 
 
 def shared_times(directory):

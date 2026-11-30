@@ -46,6 +46,10 @@ def code_check():
 
 def validate(cfg):
     from recordings.gate import resolve
+    from recordings.wrist_stability import resolve as resolve_stability
+
+    if resolve_stability(cfg).get('step4_robust_recovery') and cfg['mode'] != 'from_raw':
+        raise ValueError('step4_robust_recovery requires raw fitting')
     physical = resolve(cfg)["wilor_gate"] == "sdk_and_optics"
     if physical and (cfg.get("native_wilor") or cfg.get("wilor_observations")):
         raise ValueError("sdk_and_optics does not accept WiLoR observations")

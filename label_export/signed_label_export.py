@@ -20,14 +20,15 @@ def run(args, profile, resolve_sources):
     sys.path.insert(0, str(PIPE))
     from export_glove_labels import save as write_json
 
-    from recordings import gate
+    from recordings import gate, wrist_stability
     policy = gate.resolve(profile)
+    stability = wrist_stability.resolve(profile)
     physical = policy["wilor_gate"] == "sdk_and_optics"
     if physical and args.wilor_observations:
         raise ValueError("sdk_and_optics does not accept --wilor-observations")
     cfg = profile["label_pipeline"]
     if (
-        set(profile) - set(gate.OPTIONS) - {"single_hand_pipeline", "mcp_out_mode", "sync_mode", "deterministic_contour", "fast_exact_pipeline", "fast_exact", "batched_window_fit", "batched_fit", "pose_prior", "prior_weight"} != {"schema_version", "label_pipeline"}
+        set(profile) - set(gate.OPTIONS) - set(wrist_stability.OPTIONS) - {"single_hand_pipeline", "mcp_out_mode", "sync_mode", "deterministic_contour", "fast_exact_pipeline", "fast_exact", "batched_window_fit", "batched_fit", "pose_prior", "prior_weight"} != {"schema_version", "label_pipeline"}
         or ("deterministic_contour" in profile and type(profile["deterministic_contour"]) is not bool)
         or profile["schema_version"] != 1
         or not isinstance(cfg, dict)
@@ -107,12 +108,16 @@ def run(args, profile, resolve_sources):
     deterministic = profile.get("deterministic_contour", cfg.get("overrides", {}).get("parameters", {}).get("deterministic_contour", False))
     execution_profile = {"sync_mode": "imu_gyro", **profile} if "sync_mode" not in cfg.get("overrides", {}).get("parameters", {}) else profile
     actual = provenance(REPO,cfg,name,hands,weights,obs,seed,placement,single_config,deterministic,physical,execution_profile)
+    if stability.get("step4_robust_recovery") and not full_fit:
+        raise ValueError("step4_robust_recovery requires the unified v4 fitting pipeline")
     sync_mode = actual["effective_parameters"]["sync_mode"]
     if not full_fit and sync_mode != "imu_gyro":
         raise ValueError("Multimodal sync currently requires the native dual-hand pipeline")
     settings["sync_mode"] = sync_mode
     settings["mcp_out_mode"] = actual["effective_parameters"]["mcp_out_mode"]
     actual["effective_parameters"].update(policy)
+    actual["effective_parameters"].update(stability)
+    settings.update(stability)
     from recordings import pose_settings
     prior = {key: actual["effective_parameters"][key] for key in ("pose_prior", "prior_weight")}
     if not full_fit and (prior["pose_prior"] != "wilor_pose2906" or "prior_weight" in profile):
@@ -303,6 +308,7 @@ def run(args, profile, resolve_sources):
             mano_directory=str(REPO / "models/mano"),
             native_wilor=str(obs) if obs is not None else None,
             **policy,
+            **stability,
             sync_mode=sync_mode,
             verify_exposure_clock=True,
         )

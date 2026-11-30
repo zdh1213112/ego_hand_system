@@ -32,6 +32,8 @@ bash label_export/export.sh \
 
 保留同一入口，按需在所用 JSON 的 `label_pipeline.overrides` 下填写差异。默认 `{}` 使用签收参数。例如 `{"parameters":{"v4":{"fit":{"max_tip_displacement_mm":2.5}}}}` 只修改 v4 的右小指内部指尖预算。旧版单手时序分支的逐指参数放在 `single_hand`，计算批大小等放在 `runtime`。终端逐项打印旧值和新值，`settings.json` 保存最终取值、动态观测权重使用状态和代码摘要。
 
+第 4 步稳健恢复默认关闭。可在自定义 v4 JSON 顶层设置 `"step4_robust_recovery": true`，根据每手通过率、拟合残差和双手共同帧尝试补做有界标定。选择依据写入第 4 步的 `bounded/recovery_decision.json`。
+
 ### 换机器后需要的输入
 
 - 在仓库旁检出 `nokov_ego_hand_validation`，在本仓库 `output/dependencies/nvdiffrast_runtime/` 安装原生光栅器。标定工具位于 `label_export/pipeline/calibration/`，训练读取器位于 `training/`。使用 `ego-hand` 环境，或设置 `EGO_NATIVE_PYTHON` 指向该环境的 Python。双手拟合使用 CUDA。拟合和训练读取所用的 MANO 模型必须匹配。[依赖和默认参数](../label_export/pipeline/defaults.yaml)
