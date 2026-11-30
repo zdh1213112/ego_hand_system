@@ -77,7 +77,7 @@ def provenance(repo, cfg, name, hands, weights, observation, seed, placement, si
     overrides=cfg.get('overrides',{})
     if not isinstance(overrides,dict) or set(overrides)-{'parameters','single_hand','runtime'}:
         raise ValueError('overrides accepts parameters, single_hand, and runtime')
-    from recordings import mcp_auto_select, mcp_settings
+    from recordings import mcp_auto_select, mcp_settings, wrist_stability
     selection = dict(prior_config or {}, id=name, parameters=overrides.get("parameters", {}))
     from recordings.hands import pipeline
     single_policy = pipeline(selection)
@@ -114,8 +114,13 @@ def provenance(repo, cfg, name, hands, weights, observation, seed, placement, si
     params["present_hands"] = list(hands)
     params["mcp_out_mode"] = mcp_mode
     params["mcp_out_mm"] = mcp_settings.amounts(selection, defaults)
-    auto = mcp_auto_select.enabled(selection, defaults[mcp_auto_select.OPTION])
-    params[mcp_auto_select.OPTION] = auto
+    # The production profile sets both switches. Older profiles omit them to replay their signed settings.
+    recovery = wrist_stability.resolve(selection).get(wrist_stability.OPTION, False)
+    auto = mcp_auto_select.enabled(selection)
+    for key, value in ((wrist_stability.OPTION, recovery), (mcp_auto_select.OPTION, auto)):
+        params[key] = value
+        if value != effective[key]:
+            delta[f"parameters.{key}"] = {"signed": effective[key], "effective": value}
     if auto:
         if not full_fit or mcp_mode != "fixed":
             raise ValueError("mcp_auto_select_on_alert requires unified v4 with fixed MCP mode")
@@ -124,7 +129,6 @@ def provenance(repo, cfg, name, hands, weights, observation, seed, placement, si
         if any(mm != standard[hand] for hand, mm in requested_mm.items()):
             raise ValueError("mcp_auto_select_on_alert starts from the frozen general MCP defaults")
         params["mcp_out_mm"] = standard
-        delta[f"parameters.{mcp_auto_select.OPTION}"] = {"signed": False, "effective": True}
     if mcp_mode != "fixed" or auto:
         if mcp_mode != "fixed":
             delta["parameters.mcp_out_mode"] = {"signed": "fixed", "effective": mcp_mode}

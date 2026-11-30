@@ -32,9 +32,11 @@ bash label_export/export.sh \
 
 保留同一入口，按需在所用 JSON 的 `label_pipeline.overrides` 下填写差异。默认 `{}` 使用签收参数。例如 `{"parameters":{"v4":{"fit":{"max_tip_displacement_mm":2.5}}}}` 只修改 v4 的右小指内部指尖预算。旧版单手时序分支的逐指参数放在 `single_hand`，计算批大小等放在 `runtime`。终端逐项打印旧值和新值，`settings.json` 保存最终取值、动态观测权重使用状态和代码摘要。
 
-第 4 步稳健恢复默认关闭。可在自定义 v4 JSON 顶层设置 `"step4_robust_recovery": true`，根据每手通过率、拟合残差和双手共同帧尝试补做有界标定。选择依据写入第 4 步的 `bounded/recovery_decision.json`。
+生产 v4 配方在 JSON 顶层同时开启 `step4_robust_recovery` 和 `mcp_auto_select_on_alert`。要复现双关对照，可复制该配方并将两项都设为 `false`。旧配方中缺省的开关沿用关闭状态。自定义配方也可在 `label_pipeline.overrides.parameters` 设置 MCP 自动选档，若顶层同时声明该项，两处取值须一致。
 
-整段 MCP 自动选档默认关闭。可在自定义 v4 JSON 顶层或 `label_pipeline.overrides.parameters` 中设置 `"mcp_auto_select_on_alert": true`。启用后统一从左手 1.5 mm、右手 3.0 mm 起跑。只有生产质量检查报警的手才用同一份第 7 步产物补算其余两档。先按解剖通过项和工作相机亮斑、NOKOV 残差选档，再用独立留出相机复核。证据不足或退化时回退默认档，标记人工复核。最终标签仍从 `optimized/` 读取，选档和复核记录在 `optimized/review/mcp_auto_select.json`。
+第 4 步稳健恢复根据每手通过率、拟合残差和双手共同帧尝试补做有界标定。选择依据写入第 4 步的 `bounded/recovery_decision.json`。
+
+整段 MCP 自动选档从左手 1.5 mm、右手 3.0 mm 起跑。只有生产质量检查报警的手才用同一份第 7 步产物补算其余两档。先按解剖通过项和工作相机亮斑、NOKOV 残差选档，再用独立留出相机复核。证据不足或退化时回退默认档，标记人工复核。最终标签仍从 `optimized/` 读取，选档和复核记录在 `optimized/review/mcp_auto_select.json`。
 
 
 ### 换机器后需要的输入

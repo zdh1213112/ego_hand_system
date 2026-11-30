@@ -23,7 +23,7 @@ def test_frozen_rule_bytes_and_switch_default():
         "6dff48a47f9365ba97933a2573e45f75cb9c2a62b135a6b19c1933c86bbe6c84"
     )
     assert not selection.enabled({})
-    assert not selection.enabled({}, yaml.safe_load((PIPE / "defaults.yaml").read_text())[selection.OPTION])
+    assert selection.enabled({}, yaml.safe_load((PIPE / "defaults.yaml").read_text())[selection.OPTION])
     assert selection.enabled({selection.OPTION: True})
     assert selection.enabled({"parameters": {selection.OPTION: True}})
     with pytest.raises(ValueError, match=selection.OPTION):
@@ -39,6 +39,7 @@ def test_public_entry_keeps_false_on_original_paths(tmp_path, monkeypatch, value
     config["sync_mode"] = "imu_gyro"
     for key in ("seed_alignment", "marker_placement", "single_hand_config"):
         config["label_pipeline"][key] = str(profile.parent / config["label_pipeline"][key])
+    config.pop(selection.OPTION)
     if value in (False, "top"):
         config[selection.OPTION] = value == "top"
     if value == "nested":
@@ -50,11 +51,12 @@ def test_public_entry_keeps_false_on_original_paths(tmp_path, monkeypatch, value
 
     def pretend(command, **kwargs):
         called.append(command)
-        if str(command[2]).endswith("/v4/export.py") and value in ("top", "nested"):
+        if str(command[2]).endswith("/v4/export.py"):
             dataset = Path(command[-1])
             (dataset / "review").mkdir(parents=True)
             (dataset / "review/quality_alerts.json").write_text(json.dumps(
-                dict(alerts=[], unavailable_metrics=[], manual_review_warning=False)))
+                dict(alerts=[{"hand": "right", "metric": "anatomy_19"}] if value is False else [],
+                     unavailable_metrics=[], manual_review_warning=value is False)))
     with patch("signed_label_export.subprocess.run", side_effect=pretend):
         public_cli(monkeypatch, paired(tmp_path, ["left", "right"]), output, "--optimization-config", source)
     if value in ("top", "nested"):
@@ -63,6 +65,10 @@ def test_public_entry_keeps_false_on_original_paths(tmp_path, monkeypatch, value
     else:
         assert called[-1][-1] == str(output / "optimized")
         assert not (output / "mcp_auto_select").exists()
+        settings = json.loads((output / "settings.json").read_text())
+        assert settings["manual_review_warning"] is (value is False)
+        if value is False:
+            assert settings["quality_alerts"]["alerts"] == [{"hand": "right", "metric": "anatomy_19"}]
 
 
 def candidate(path, alerted=False):

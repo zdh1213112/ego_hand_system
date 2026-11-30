@@ -13,10 +13,7 @@ from test_signed_label_export import LEGACY_PROFILE, REPO, paired, public_cli
 def test_public_cutover_profile(tmp_path, monkeypatch, hands):
     source = paired(tmp_path, hands)
     out = tmp_path / "out"
-    alert = {
-        "manual_review_warning": True, "unavailable_metrics": [],
-        "alerts": [{"hand": "right", "metric": "anatomy_19"}],
-    }
+    alert = {"manual_review_warning": False, "unavailable_metrics": [], "alerts": []}
 
     def finish_export(command, **kwargs):
         name = Path(command[2]).name
@@ -25,7 +22,7 @@ def test_public_cutover_profile(tmp_path, monkeypatch, hands):
             sync_dir.mkdir(parents=True, exist_ok=True)
             (sync_dir / "sync_selection.json").write_text('{"effective_sync_mode":"imu_gyro"}')
         elif name == "export.py":
-            review = out / "optimized/review"
+            review = Path(command[-1]) / "review"
             review.mkdir(parents=True, exist_ok=True)
             (review / "quality_alerts.json").write_text(json.dumps(alert))
 
@@ -56,7 +53,12 @@ def test_public_cutover_profile(tmp_path, monkeypatch, hands):
     assert [Path(c.args[0][2]).name for c in launch.call_args_list] == [
         "export_glove_labels.py", "export.py", "export_glove_labels.py", "export.py",
     ]
-    assert settings["manual_review_warning"] and settings["quality_alerts"]["alerts"] == alert["alerts"]
+    assert recording["step4_robust_recovery"] is True
+    for option in ("step4_robust_recovery", "mcp_auto_select_on_alert"):
+        assert settings["effective_parameters"][option] is True
+        assert f"parameters.{option}" not in settings["signed_parameter_differences"]
+    assert settings["mcp_auto_select"]["replay_count"] == 0
+    assert not settings["manual_review_warning"] and settings["quality_alerts"]["alerts"] == []
 
 
 def test_legacy_profile_restores_signed_switches(tmp_path, monkeypatch):
@@ -73,6 +75,9 @@ def test_legacy_profile_restores_signed_switches(tmp_path, monkeypatch):
     settings = json.loads((out / "settings.json").read_text())
     recording = yaml.safe_load((out / "recording.yaml").read_text())
     assert recording["native_wilor"] == str(observations)
+    for option in ("step4_robust_recovery", "mcp_auto_select_on_alert"):
+        assert settings["effective_parameters"][option] is False
+    assert not (out / "mcp_auto_select").exists()
     for field in ("wilor_gate", "sync_mode", "single_hand_pipeline", "deterministic_contour"):
         assert settings[field] == recording[field] == profile[field]
     for field in ("fast_exact_pipeline", "batched_window_fit"):

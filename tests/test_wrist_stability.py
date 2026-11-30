@@ -33,7 +33,10 @@ def test_public_profile_records_explicit_recovery_switch(tmp_path, monkeypatch, 
     config["sync_mode"] = "imu_gyro"
     for key in ("seed_alignment", "marker_placement", "single_hand_config"):
         config["label_pipeline"][key] = str(profile.parent / config["label_pipeline"][key])
-    if enabled is not None:
+    config["mcp_auto_select_on_alert"] = False
+    if enabled is None:
+        del config["step4_robust_recovery"]
+    else:
         config["step4_robust_recovery"] = enabled
     experiment = tmp_path / "wrist.json"
     experiment.write_text(json.dumps(config))

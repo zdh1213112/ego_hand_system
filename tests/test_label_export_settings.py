@@ -15,6 +15,7 @@ def test_configuration_overrides_are_persisted_and_forwarded(tmp_path, monkeypat
     root = paired(tmp_path, ["left", "right"])
     baseline = REPO / "configs/native_nokov_v4.json"
     config = json.loads(baseline.read_text())
+    config["mcp_auto_select_on_alert"] = False
     profile = config["label_pipeline"]
     for key in ("seed_alignment", "marker_placement", "single_hand_config"):
         profile[key] = str(baseline.parent / profile[key])
@@ -33,6 +34,9 @@ def test_configuration_overrides_are_persisted_and_forwarded(tmp_path, monkeypat
     with patch("signed_label_export.subprocess.run", side_effect=finish_stage) as launch:
         public_cli(monkeypatch, root, out, "--optimization-config", custom)
     cfg = json.loads((out / "settings.json").read_text())
+    assert cfg["signed_parameter_differences"]["parameters.mcp_auto_select_on_alert"] == {
+        "signed": True, "effective": False
+    }
     assert cfg["effective_parameters"]["v4"]["fit"]["max_tip_displacement_mm"] == 2.5
     assert cfg["signed_parameter_differences"]["parameters.v4.fit.max_tip_displacement_mm"] == {
         "signed": 3.0, "effective": 2.5
