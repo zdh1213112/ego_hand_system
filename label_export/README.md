@@ -15,6 +15,12 @@ bash label_export/export.sh \
   --output /path/to/output
 ```
 
+这条命令每 2 秒在终端同一行刷新步骤、当前环节和已用时间，普通日志保留在上方。标定扫描、腕带分批拟合和掌指约束拟合会显示当前子任务的完成量与百分比，例如 `约束拟合 108/246 姿态（44%）`。逐曝光写标签时显示已写份数，其余环节按实际记录显示。查看已经在跑的导出，可以在另一终端运行以下命令，每 3 秒刷新一次。
+
+```bash
+/usr/bin/python3 label_export/export_progress.py --watch /path/to/output
+```
+
 **两台设备分别存放**时，用同一次录制的 EGO 目录和 NOKOV 目录启动。
 
 ```bash

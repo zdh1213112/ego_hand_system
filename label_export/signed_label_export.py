@@ -16,8 +16,8 @@ PIPE = REPO / "label_export/pipeline"
 
 def run(args, profile, resolve_sources):
     from export_ego_nokov_labels import raw_links
-
-    sys.path.insert(0, str(PIPE))
+    sys.path[:0] = [str(PIPE), str(PIPE.parent)]
+    from export_progress import fitting_status, postfit_status, report_activity
     from export_glove_labels import save as write_json
 
     from recordings import gate, mcp_auto_select, wrist_stability
@@ -345,7 +345,9 @@ def run(args, profile, resolve_sources):
         cmd = [sys.executable, "-Bu", str(PIPE / "export_glove_labels.py"), "--config", str(resolved)]
         if fit_root.exists():
             cmd.append("--resume")
-        compute(cmd, check=True, env=child_env)
+        with report_activity("拟合流程启动中", lambda: fitting_status(legacy)) as console:
+            fit_env = {**child_env, "EGO_CALIBRATION_PROGRESS": str(legacy / "records/step03/calibration_progress.json")}
+            compute(cmd, check=True, env=fit_env, **console)
         if sync_mode == "auto_fallback":
             from stages.synchronize import SYNC_SELECTION
             sync = legacy / "native/processed/alignment/synchronization" / SYNC_SELECTION
@@ -361,10 +363,11 @@ def run(args, profile, resolve_sources):
         base_result = ranking / "default/optimized" if mcp_auto else result
         if mcp_auto:
             base_result.parent.mkdir(parents=True, exist_ok=True)
-        compute(
-            [sys.executable, "-Bu", str(PIPE / "v4/export.py"), "--settings", str(out/"settings.json"),
-             str(legacy), str(base_result)], check=True, env=child_env
-        )
+        with report_activity("12 步拟合已完成，正在导出并验证 v4 标签", lambda: postfit_status(out)) as console:
+            compute(
+                [sys.executable, "-Bu", str(PIPE / "v4/export.py"), "--settings", str(out/"settings.json"),
+                 str(legacy), str(base_result)], check=True, env=child_env, **console
+            )
         auto_proof = None
         if mcp_auto:
             from recordings.mcp_auto_evidence import Candidate
@@ -374,9 +377,10 @@ def run(args, profile, resolve_sources):
                 suffix = "_".join(f"{hand}-{mm:g}" for hand, mm in amounts.items())
                 return replay(legacy, ranking / suffix, settings, amounts, compute, child_env)
 
-            final, auto_proof = mcp_auto_select.coordinate(
-                name, hands, Candidate(legacy, base_result), ranking, alternative)
-            mcp_auto_select.install(final, auto_proof, out)
+            with report_activity("MCP 自动选档与质量复核", lambda: postfit_status(out)):
+                final, auto_proof = mcp_auto_select.coordinate(
+                    name, hands, Candidate(legacy, base_result), ranking, alternative)
+                mcp_auto_select.install(final, auto_proof, out)
             settings["mcp_auto_select"] = {
                 key: auto_proof[key] for key in ("final_mm", "replay_count", "manual_review_reasons")
             }
