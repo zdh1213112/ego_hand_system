@@ -215,7 +215,7 @@ def build(root, dst, final, cfg, alert_thresholds=None):
     with (native / "multiview_frames.csv").open() as f:
         clock = list(csv.DictReader(f))
     paths = {(r["sync_index"], 0, r["side"]): r for r in accepted if r["camera"] == "camera0"}
-    video = write_video(native, review, clock, paths, draw_label=draw)
+    video = write_video(native, review, clock, paths, draw_label=draw, sync_range=case.config.get("sync_range"))
     with (dst / "export_sha256.csv").open("w") as f:
         writer = csv.writer(f)
         for folder in ("images", "labels"):

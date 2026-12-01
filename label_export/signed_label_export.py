@@ -92,7 +92,20 @@ def run(args, profile, resolve_sources):
         if not obs and not physical:
             for path in weights.values():
                 path.resolve(strict=True)
+    window = {}
+    if getattr(args, "sync_range", None) is not None:
+        parts = args.sync_range.split(":")
+        if len(parts) != 2 or not all(s.isascii() and s.isdecimal() for s in parts) or int(parts[0]) >= int(parts[1]):
+            raise ValueError("--sync-range requires 0 <= START < END (exclusive)")
+        if not full_fit or not physical:
+            raise ValueError("Window export requires the signed SDK and optics fitting pipeline")
+        window["sync_range"] = list(map(int, parts))
+    if getattr(args, "preparation_source", None) is not None:
+        if not window:
+            raise ValueError("--preparation-source requires --sync-range")
+        window["preparation_source"] = str(args.preparation_source.resolve(strict=True))
     settings = dict(
+        **window,
         mode=mode,
         hands=hands, present_hands=hands, single_hand_pipeline=single_policy,
         ego=str(ego.resolve()),
@@ -303,6 +316,7 @@ def run(args, profile, resolve_sources):
             if not obs.exists():
                 archive(inference, obs)
         config = dict(
+            **window,
             mode="from_raw",
             fit_method="legacy",
             wrist_policy="adaptive_measured",

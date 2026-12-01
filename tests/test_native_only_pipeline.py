@@ -4,6 +4,7 @@ import sys
 from unittest.mock import patch
 import cv2
 import numpy as np
+import pytest
 import torch
 from scipy.spatial.transform import Rotation
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"scripts"))
@@ -45,6 +46,17 @@ def test_dual_native_prepare_does_not_call_rectification(tmp_path):
     rows=[json.loads(line) for line in (tmp_path/"fusion/accepted.jsonl").read_text().splitlines()]
     assert all({h["side"] for h in row["hands"]}=={0,1} for row in rows)
     assert not list(tmp_path.glob("*rectif*"))
+
+    prepare_native(tmp_path/"aligned.npz", dataset, tmp_path/"window.npz", tmp_path/"window", "dual_fixture", sync_range=(1, 2))
+    restricted = load_input(tmp_path/"window.npz")
+    np.testing.assert_array_equal(restricted["pair_indices"], [1])
+    for field in ("positions_reference_camera_m", "valid", "left_native_px", "right_native_px"):
+        np.testing.assert_array_equal(restricted[field], arrays[field][:, 1:2])
+    assert [json.loads(s) for s in (tmp_path/"window/accepted.jsonl").read_text().splitlines()] == rows[1:]
+    for invalid in ((-1, 1), (1, 1), (0, 3)):
+        with pytest.raises(ValueError, match="outside recording"):
+            prepare_native(tmp_path/"aligned.npz", dataset, tmp_path/"invalid.npz", tmp_path/"invalid", "dual_fixture", sync_range=invalid)
+
 
 
 def test_physical_camera_transform_preserves_both_hand_pivots():

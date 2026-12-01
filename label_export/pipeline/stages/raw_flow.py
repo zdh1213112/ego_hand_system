@@ -46,7 +46,8 @@ def run(i,cfg,root):
             from .legacy.seed import execute
         import yaml
         params=yaml.safe_load((STAGE.parents[1]/'defaults.yaml').read_text())
-        execute(root,(EGO.parent/cfg['marker_placement']).resolve(),cfg.get('parameters',{}).get('sample_stride',params['sample_stride']))
+        window_args = {'sync_range': cfg['sync_range']} if 'sync_range' in cfg else {}
+        execute(root,(EGO.parent/cfg['marker_placement']).resolve(),cfg.get('parameters',{}).get('sample_stride',params['sample_stride']), **window_args)
         phase('dense')
         return [work/'nokov_label_training_20261118'/g/'contour/summary.json',work/'nokov_label_training_20261118'/g/'contour/final/export/merged/summary.json']
     if i==5:

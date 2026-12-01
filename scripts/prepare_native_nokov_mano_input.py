@@ -11,7 +11,7 @@ from prepare_nokov21_mano_input import _sync_timestamps, _nullable_points
 
 
 def prepare_native(aligned, dataset, output, fusion_output, source_group,
-                   reference_camera="camera0", cameras=("camera0", "camera1")):
+                   reference_camera="camera0", cameras=("camera0", "camera1"), sync_range=None):
     aligned, dataset, output, fusion_output = map(lambda p: Path(p).resolve(),
         (aligned, dataset, output, fusion_output))
     if output.exists() or output.with_suffix(".json").exists() or fusion_output.exists():
@@ -30,6 +30,13 @@ def prepare_native(aligned, dataset, output, fusion_output, source_group,
         np.testing.assert_array_equal(stamps, a["reference_timestamp_ns"])
     if points.shape != (2, len(stamps), 21, 3) or observed.shape != points.shape[:-1]:
         raise ValueError("expected physical LEFT/RIGHT [2,F,21,3] reference")
+    pairs = np.arange(len(stamps), dtype=np.int32)
+    if sync_range is not None:
+        start, end = sync_range
+        if not 0 <= start < end <= len(stamps):
+            raise ValueError(f'sync range {start}:{end} outside recording of {len(stamps)} frames')
+        pairs = pairs[start:end]
+        points, observed = points[:, start:end], observed[:, start:end]
     if np.any(observed & ~np.isfinite(points).all(-1)) or np.any(observed & (np.linalg.norm(points, axis=-1) > 10)):
         raise ValueError("observed points must be finite and in meters")
     if not (observed.sum(-1) >= 12).any():
@@ -62,10 +69,10 @@ def prepare_native(aligned, dataset, output, fusion_output, source_group,
         camera_calibrations_json=np.asarray(json.dumps({name: c.to_dict() for name,c in cal.items()},sort_keys=True)),
         positions_reference_camera_m=reference.astype(np.float32), valid=observed, observed=observed,
         confidence=observed.astype(np.float32), track_ids=np.array([0,1],np.int32),
-        handedness=np.array(["Left","Right"]), pair_indices=np.arange(len(stamps),dtype=np.int32),
+        handedness=np.array(["Left","Right"]), pair_indices=pairs,
         fps=np.asarray(1e9/np.median(np.diff(stamps)) if len(stamps)>1 else 30., np.float32))
     accepted = []
-    for frame in range(len(stamps)):
+    for frame, sync_index in enumerate(pairs):
         hands = []
         for side in (0,1):
             if observed[side,frame].sum() < 12:
@@ -79,7 +86,7 @@ def prepare_native(aligned, dataset, output, fusion_output, source_group,
             hands.append(dict(side=side,joints_base_m=_nullable_points(points[side,frame]),
                 observed_joint_count=int(observed[side,frame].sum()),views=views))
         if hands:
-            accepted.append(dict(sync_index=frame,hands=hands))
+            accepted.append(dict(sync_index=int(sync_index),hands=hands))
     fusion_output.mkdir(parents=True)
     (fusion_output/"accepted.jsonl").write_text("".join(json.dumps(row,allow_nan=False)+"\n" for row in accepted))
     summary = dict(stage="nokov21_aligned_reference",image_space="native_raw",reference_camera=reference_camera,
@@ -99,9 +106,10 @@ def main():
     p.add_argument("--source-group",required=True)
     p.add_argument("--reference-camera",default="camera0")
     p.add_argument("--cameras",nargs="+",default=["camera0","camera1"])
+    p.add_argument("--sync-range", nargs=2, type=int)
     a=p.parse_args()
     print(json.dumps(prepare_native(a.aligned_nokov,a.dataset,a.output,a.fusion_output,
-        a.source_group,a.reference_camera,a.cameras),indent=2))
+        a.source_group,a.reference_camera,a.cameras,a.sync_range),indent=2))
 
 if __name__ == "__main__":
     main()

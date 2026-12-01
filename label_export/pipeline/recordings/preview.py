@@ -183,20 +183,29 @@ def legend():
        '若有黄色菱形，它是 legacy 外旋腕部参照，不参与训练。')
 
 
-def write_video(native,review,rows,paths,draw_label=None):
+def write_video(native,review,rows,paths,draw_label=None,sync_range=None):
     cap=video(native,0);fps=cap.get(cv2.CAP_PROP_FPS);dst=review/'camera0_full.mp4'
     # Preserve source exposure cadence, including periods where neither hand has a label.
     frame_ids={int(r['camera0_frame_index']):int(r['sync_index']) for r in rows}
     expected_source=round(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    first_frame = 0
+    if sync_range is not None:
+        start, end = sync_range
+        frame_ids = {f:t for f,t in frame_ids.items() if start <= t < end}
+        first_frame, last_frame = min(frame_ids), max(frame_ids)
+        expected_source = last_frame - first_frame + 1
+        if not cap.set(cv2.CAP_PROP_POS_FRAMES, first_frame):
+            cap.release()
+            raise ValueError(f'Cannot seek to camera0 frame {first_frame}')
     original_width=int(cap.get(cv2.CAP_PROP_FRAME_WIDTH));original_height=int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     width=min(960,original_width)//2*2;height=round(original_height*width/original_width/2)*2
     cmd=['ffmpeg','-hide_banner','-loglevel','error','-y','-f','rawvideo','-pix_fmt','bgr24','-s',f'{width}x{height}','-r',str(fps),'-i','pipe:0','-an','-c:v','libx264','-threads','2','-preset','veryfast','-crf','19','-pix_fmt','yuv420p','-movflags','+faststart',str(dst.with_suffix('.pending.mp4'))]
     proc=subprocess.Popen(cmd,stdin=subprocess.PIPE);count=0;labelled=0
     try:
-        while True:
+        while sync_range is None or count < expected_source:
             ok,im=cap.read()
             if not ok:break
-            t=frame_ids.get(count);shown=[]
+            t=frame_ids.get(first_frame + count);shown=[]
             for side in (0,1):
                 p=paths.get((t,0,side))
                 if p:
@@ -204,12 +213,12 @@ def write_video(native,review,rows,paths,draw_label=None):
                     shown.append(HANDS[side])
             labelled+=bool(shown)
             im=cv2.resize(im,(width,height),interpolation=cv2.INTER_AREA)
-            caption=f'cam0 frame {count}  sync {t}  '+(', '.join(shown) or 'no exported hand')
+            caption=f'cam0 frame {first_frame + count}  sync {t}  '+(', '.join(shown) or 'no exported hand')
             cv2.putText(im,caption,(10,27),0,.60,(18,18,18),3,cv2.LINE_AA)
             cv2.putText(im,caption,(10,27),0,.60,(245,245,245),1,cv2.LINE_AA)
             proc.stdin.write(im.tobytes());count+=1
     finally:cap.release();proc.stdin.close();rc=proc.wait()
-    if rc or not count or count!=expected_source or max(frame_ids,default=-1)>=count:
+    if rc or not count or count!=expected_source or max(frame_ids,default=-1)>=first_frame+count:
         raise RuntimeError(f'camera0 整段校验失败，解码 {count}/{expected_source} 帧，编码器状态 {rc}')
     pending=dst.with_suffix('.pending.mp4')
     check=json.loads(subprocess.check_output(['ffprobe','-v','error','-select_streams','v:0','-show_entries','stream=nb_frames','-of','json',str(pending)]))
@@ -287,11 +296,12 @@ def wrist_review(root,cfg):
         initial+=['**'+h+'**　'+' · '.join(f'[{name} {t}](wrist_preview/{h}_{name}.jpg)' for name,t in vals.items()),'']
     (review/'WRIST_REVIEW.md').write_text('\n'.join(initial)+'\n')
     write_json(out/'images_ready.json',dict(selected=choices,images=media,complete_review=False))
-    collect(0,(t for t in range(len(rows)) if t not in review_times))
+    review_range = range(*cfg.get('sync_range', (0, len(rows))))
+    collect(0,(t for t in review_range if t not in review_times))
     n=audit(labels.values(),out)
     from recordings.loader_audit import check
     check(out,lambda _:native)
-    counts=write_video(native,out,rows,labels)
+    counts=write_video(native,out,rows,labels,sync_range=cfg.get("sync_range"))
     with (out/'labels_sha256.csv').open('w') as stream:
         w=csv.writer(stream);w.writerow(['sync','camera','side','relative_path','sha256'])
         for (t,c,s),p in sorted(labels.items()):w.writerow([t,c,s,p.relative_to(out),digest(p)])
@@ -394,7 +404,7 @@ def dataset_review(root,cfg):
     n=audit(labels.values(),out)
     from recordings.loader_audit import check
     check(out,lambda _:native)
-    v=write_video(native,out,frames,labels);files={}
+    v=write_video(native,out,frames,labels,sync_range=cfg.get("sync_range"));files={}
     for s,h in indexed(present(cfg)):
         for t in times[s]:
             p=out/f'{h}_sync{t:04}.jpg'

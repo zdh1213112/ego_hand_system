@@ -203,10 +203,15 @@ def run(args):
                         if i==4 and cfg.get('verify_exposure_clock'):
                             from recordings.exposure_check import check_archive, check_clocks
                             if policy['wilor_gate'] == 'sdk_and_optics':
-                                check_clocks(root)
+                                check_clocks(root, cfg.get("sync_range"))
                             else:
                                 check_archive(root,Path(cfg['native_wilor']))
-                        files=raw_stage(i,cfg,root)
+                        if i <= 3 and cfg.get('preparation_source'):
+                            from recordings.window_cache import reuse
+                            files = reuse(cfg['preparation_source'], root, i, cfg, inputs)
+                            rec['preparation_source'] = cfg['preparation_source']
+                        else:
+                            files=raw_stage(i,cfg,root)
                         if i==12 and cfg.get('wrist_policy')=='adaptive_measured':
                             from recordings.preview import dataset_review
                             files+=dataset_review(root,cfg)

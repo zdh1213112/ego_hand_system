@@ -84,3 +84,11 @@ NOKOV 端提供刚体、骨架、marker 及手套描述。程序从 24 点手套
 | 原始录制、同步、标定和 MANO 标签原理 | [EGO 与 NOKOV 原生流程](../docs/EGO_NOKOV_NATIVE_LABEL_PIPELINE_zh.md) |
 | 分阶段运行、完整导出与签收 | [管线操作说明](pipeline/README.md) |
 | 历史签收数据与回归范围 | [回归验证记录](pipeline/VERIFY.md) |
+
+### 用原片短窗口验证导出
+
+签收版 SDK + 光学流程接受 `--sync-range START:END`。例如 `--sync-range 449:1349` 处理原始同步帧 449 至 1348。省略参数时处理整段。同步编号、相机曝光时间、标定采样步长和时间块都沿用原录制。
+
+第 1–3 步使用完整原片。已有同一录制的导出时，可加 `--preparation-source /path/to/previous-export`，将 `--output` 指向新目录。入口核对原片指纹、同步方式、准备程序和三步回执，复用转换、对时与标定结果。拟合、选档、划分和 v4 校验均在新窗口上进行。保留缓存来源目录，以便复用其中的视频与标定文件。
+
+窗口中的标签按原始 `sync_index` 标识。内部 `sequence.npz` 保留可用原始同步编号直接索引的时间轴，`sync_count` 是源录制的同步帧数。窗口外的 `pose_valid` 均为假。统计窗口规模用 `settings.json` 的 `sync_range`，统计实际导出的曝光用最终 `index.jsonl`。
