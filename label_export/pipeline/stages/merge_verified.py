@@ -92,7 +92,7 @@ def merge(frozen,root):
     summary.update(approved_for_training=False,fit_method='legacy',source_datasets=[str(root/'legacy'/g) for g in groups])
     write_json(pending/'summary.json',summary);pending.rename(out);return out
 
-def verify_loaders(root,repo):
+def verify_loaders(root,repo, *, validation_manifest=None, full_export_check=False):
     import yaml
     from .fingerprint import digest
     defaults=yaml.safe_load((Path(__file__).resolve().parents[1]/'defaults.yaml').read_text())
@@ -105,22 +105,49 @@ def verify_loaders(root,repo):
     fitting_model = repo / 'models/mano/MANO_RIGHT.pkl'
     if not model_file.samefile(fitting_model) and digest(model_file) != digest(fitting_model):
         raise ValueError('训练读取器的 MANO_RIGHT.pkl 与标签生成模型不一致')
-    for name,cmd in [('geometry',[repo/'scripts/check_wilor_training_dataset.py',root,'--mano-source',repo/'third_party/MANO','--mano-model-dir',repo/'models/mano','--device','cpu','--batch-size','128']),('profile',[repo/'training/prepare_glove_dataset.py','--root',root,'--mano-path',training_model,'--validate-only'])]:
+    extra = ['--validation-manifest', validation_manifest] if validation_manifest else []
+    checked = validation_manifest is not None or full_export_check
+    report = root/'geometry_check.json'
+    for name,cmd in [('geometry',[repo/'scripts/check_wilor_training_dataset.py',root,'--mano-source',repo/'third_party/MANO','--mano-model-dir',repo/'models/mano','--device','cpu','--batch-size','128',*extra,*(['--report-json',report] if checked else [])]),('profile',[repo/'training/prepare_glove_dataset.py','--root',root,'--mano-path',training_model,'--validate-only',*extra])]:
         with (root/(name+'_check.log')).open('w') as stream:
             subprocess.run([sys.executable,'-Bu',*map(str,cmd)],cwd=repo if name=='geometry' else repo/'training',stdout=stream,stderr=subprocess.STDOUT,check=True)
     from wilor.datasets.glove_dataset import GloveDataset
     import torch
     counts={}
+    wanted = {r['label'] for r in rows(validation_manifest)} if validation_manifest else None
+    summary = json.loads((root/'summary.json').read_text())
+    total = summary['sample_count']
+    expected = len(wanted) if wanted is not None else total
+    if checked or summary.get('label_refinement_version') == 'v4_right_pinky':
+        if checked:
+            geometry = json.loads(report.read_text())
+        else:
+            # Keep the default set of output files. The checker prints its JSON after any warnings.
+            log = (root/'geometry_check.log').read_text().splitlines()
+            start = next(i for i, line in enumerate(log) if line.strip() == '{')
+            geometry = json.loads('\n'.join(log[start:]))
+        profile = json.loads((root/'dataset_profile.json').read_text())
+        actual = [geometry['validated_sample_count'], profile['geometry_validation']['samples'],
+                  profile['mano_replay']['checked_samples']]
+        if geometry['total_sample_count'] != total or actual != [expected] * 3 or not profile['mano_replay']['internally_valid']:
+            raise ValueError(f'Deep verification coverage mismatch: expected {expected}, got {actual}')
     for split in ('train','val'):
         dataset=GloveDataset(root/(split+'.jsonl'),camera_model='physical_kb')
         if not len(dataset):raise ValueError(f'{split} 没有可读取的数据')
-        requested=min(500,len(dataset))
-        sample=np.linspace(0,len(dataset)-1,requested).round().astype(int)
-        if len(set(sample))!=requested:raise ValueError(split)
+        if wanted is not None:
+            sample = [i for i,row in enumerate(dataset.rows) if row['label'] in wanted]
+        elif full_export_check:
+            sample = range(len(dataset))
+        else:
+            requested = min(500, len(dataset))
+            sample = np.linspace(0, len(dataset)-1, requested).round().astype(int)
+            if len(set(sample)) != requested:raise ValueError(split)
         for i in sample:
             row=dataset[int(i)]
             if not torch.isfinite(torch.as_tensor(row['img'])).all():raise ValueError((split,i))
         counts[split]=dict(total=len(dataset),loaded=len(sample))
+    if checked and sum(row['loaded'] for row in counts.values())!=expected:
+        raise ValueError('Training loader count differs from geometry and MANO checks')
     write_json(root/'loader_check.json',counts)
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('frozen',type=Path);p.add_argument('output',type=Path)

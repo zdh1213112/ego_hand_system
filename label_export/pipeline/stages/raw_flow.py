@@ -93,15 +93,27 @@ def run(i,cfg,root):
     if i==10:
         run_phase('raw_export.py',case,'export')
         from .raw_release import fingerprint_export
-        return [root/'exposure_index.jsonl',root/'geometry_input'/g/'decisions/photo.csv',fingerprint_export(root)]
+        outputs = [root/'exposure_index.jsonl',root/'geometry_input'/g/'decisions/photo.csv',fingerprint_export(root)]
+        if cfg.get('export_frame_selection',{}).get('mode','off') != 'off':
+            outputs.extend(root/'records'/p for p in ('full_exposures.jsonl','full_pose_inputs.npz'))
+        return outputs
     if i==11:
         from .raw_release import assemble
         assemble(root,g);return [root/'splits.json',root/'summary.json']
     if i==12:
         from .merge_verified import verify_loaders
         from .raw_release import review
-        verify_loaders(root,EGO);review(root,g)
-        return [root/'loader_check.json',root/'review/dataset_targets.json']
+        if cfg.get('step12_stratified_check'):
+            from recordings.stratified_check import make_manifest
+            verify_loaders(root,EGO,validation_manifest=make_manifest(root))
+        else:
+            verify_loaders(root,EGO)
+        review(root,g)
+        outputs = [root/'loader_check.json',root/'review/dataset_targets.json']
+        if cfg.get('step12_stratified_check'):
+            outputs.extend(root/name for name in ('step12_deep_check.jsonl', 'step12_sampling.json',
+                                                  'geometry_check.json', 'dataset_profile.json'))
+        return outputs
 
 def publish(root):
     review=root/'review';sign_path=review/'dataset_signoff.json'

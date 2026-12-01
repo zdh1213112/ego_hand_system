@@ -105,6 +105,9 @@ def screen(case,src):
     dump(dst/'pose_screen.json',decisions)
 
 def visibility(case,src):
+    from recordings.export_selection import FrameSelection, options
+    config = options(case.config).get('export_frame_selection')
+    selection = FrameSelection(config) if config else None
     # With one recorded hand the inter-hand occlusion test has no second target.
     # All per-hand geometry, visibility in frame and subsequent anatomy gates still apply.
     if len(case.hands) == 1:
@@ -117,7 +120,7 @@ def visibility(case,src):
             def record(t,c,s,label,cam,rt):
                 writer.writerow((t,c,s,'retain','no_other_recorded_hand'))
             export(src,case.root,single_observer=record,hands=case.hands)
-        summary=export(src,case.root,signed_reference=False,hands=case.hands)
+        summary=export(src,case.root,signed_reference=False,hands=case.hands,frame_selection=selection)
         copyfile(case.root/'index.jsonl',case.root/'exposure_index.jsonl')
         return summary
     compile_depth(case)
@@ -149,7 +152,7 @@ def visibility(case,src):
     recheck_visibility.audit(g,final=True)
     check_visible_cuff.audit(g)
     link(calibrate_glove_volume.DIR/'photo_decisions'/g/'decisions.csv',src/'decisions/photo.csv')
-    summary=export(src,case.root,signed_reference=False)
+    summary=export(src,case.root,signed_reference=False,frame_selection=selection)
     from shutil import copyfile
     copyfile(case.root/'index.jsonl',case.root/'exposure_index.jsonl')
     return summary

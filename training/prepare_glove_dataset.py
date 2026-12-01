@@ -31,6 +31,7 @@ def parse_args() -> argparse.Namespace:
                         help="hold out the last fraction of each recording's timeline")
     parser.add_argument("--split-by-source-group", action="store_true",
                         help="keep entire recording sessions in one split")
+    parser.add_argument("--validation-manifest", type=Path, help="Deep-check an explicit subset of this dataset")
     parser.add_argument("--validate-only", action="store_true")
     parser.add_argument("--projection-tolerance-px", type=float, default=1e-3)
     parser.add_argument("--mano-reconstruction-tolerance-m", type=float, default=1e-5)
@@ -88,6 +89,7 @@ def main() -> int:
         args.mano_path.expanduser().resolve(),
         projection_tolerance_px=args.projection_tolerance_px,
         mano_reconstruction_tolerance_m=args.mano_reconstruction_tolerance_m,
+        validation_manifest=args.validation_manifest,
     )
     print(json.dumps(profile, indent=2))
     if not profile["geometry_validation"]["valid"]:

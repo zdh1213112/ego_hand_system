@@ -27,6 +27,8 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dataset", type=Path)
     parser.add_argument("--reference", type=Path, help="optional reference NPY such as 000865.npy")
+    parser.add_argument("--validation-manifest", type=Path, help="Deep-check these exact rows after validating the full index")
+    parser.add_argument("--report-json", type=Path)
     parser.add_argument("--max-samples", type=int, default=0)
     parser.add_argument("--projection-tolerance-px", type=float, default=1e-3)
     parser.add_argument(
@@ -266,6 +268,16 @@ def main() -> int:
             raise ValueError("reference and export use different image spaces")
         reference_signature = _signature(reference)
     selected = labels[: args.max_samples or None]
+    if args.validation_manifest:
+        if args.max_samples:
+            raise ValueError("Use one selection method")
+        requested = [json.loads(line) for line in args.validation_manifest.read_text().splitlines()]
+        if not requested or len({r["label"] for r in requested}) != len(requested):
+            raise ValueError("Empty or duplicate deep-check manifest")
+        for row in requested:
+            if index_by_stem.get(Path(row["label"]).stem) != row:
+                raise ValueError(f"Deep-check row differs from index: {row['label']}")
+        selected = [root / row["label"] for row in requested]
     maximum_projection_error = 0.0
     side_counts = {0: 0, 1: 0}
     records: list[tuple[Path, dict[str, Any]]] = []
@@ -389,6 +401,8 @@ def main() -> int:
             "left": side_counts[0], "right": side_counts[1],
         },
     }
+    if args.report_json:
+        args.report_json.write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 

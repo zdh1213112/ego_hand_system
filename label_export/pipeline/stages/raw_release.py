@@ -33,10 +33,16 @@ def assemble(root,g):
     tmp=src/'reference';tmp.mkdir(exist_ok=True)
     # The same rejection checker uses only the camera image size from this summary.
     write_json(tmp/'summary.json',summary)
-    rejected=list(rejection_rows(src,root,accepted))
+    from recordings.export_selection import full_rows, counts
+    config=json.loads((root/'records/raw_case.json').read_text())
+    selection=config.get('export_frame_selection')
+    full=list(full_rows(root)) if selection and selection.get('mode') != 'off' else data
+    if full is not data:
+        summary['export_frame_selection']=counts(selection, full, data, config.get("present_hands", ("left","right")))
+    rejected=list(rejection_rows(src,root,{key(r) for r in full}))
     lines(root/'index.jsonl',data);lines(root/'index_with_glove.jsonl',(dict(r,label=r['glove_label']) for r in data))
     lines(root/'frames.jsonl',frames.values());lines(root/'rejected.jsonl',rejected)
-    times=sorted({r['sync_index'] for r in data})
+    times=sorted({r['sync_index'] for r in full})
     if len(times)<2:raise ValueError('有效时间太少，无法时间隔离验证')
     import yaml
     params=yaml.safe_load((Path(__file__).resolve().parents[1]/'defaults.yaml').read_text())

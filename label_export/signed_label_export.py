@@ -26,9 +26,11 @@ def run(args, profile, resolve_sources):
     physical = policy["wilor_gate"] == "sdk_and_optics"
     if physical and args.wilor_observations:
         raise ValueError("sdk_and_optics does not accept --wilor-observations")
+    from recordings.export_selection import options as selection_options
+    export_options = selection_options(profile)
     cfg = profile["label_pipeline"]
     if (
-        set(profile) - set(gate.OPTIONS) - set(wrist_stability.OPTIONS) - {mcp_auto_select.OPTION, "single_hand_pipeline", "mcp_out_mode", "sync_mode", "deterministic_contour", "fast_exact_pipeline", "fast_exact", "batched_window_fit", "batched_fit", "pose_prior", "prior_weight"} != {"schema_version", "label_pipeline"}
+        set(profile) - set(gate.OPTIONS) - set(wrist_stability.OPTIONS) - {"export_frame_selection", "step12_stratified_check", mcp_auto_select.OPTION, "single_hand_pipeline", "mcp_out_mode", "sync_mode", "deterministic_contour", "fast_exact_pipeline", "fast_exact", "batched_window_fit", "batched_fit", "pose_prior", "prior_weight"} != {"schema_version", "label_pipeline"}
         or ("deterministic_contour" in profile and type(profile["deterministic_contour"]) is not bool)
         or profile["schema_version"] != 1
         or not isinstance(cfg, dict)
@@ -92,6 +94,8 @@ def run(args, profile, resolve_sources):
         if not obs and not physical:
             for path in weights.values():
                 path.resolve(strict=True)
+    if export_options and not full_fit:
+        raise ValueError("Export selection and stratified checking require the signed v4 pipeline")
     window = {}
     if getattr(args, "sync_range", None) is not None:
         parts = args.sync_range.split(":")
@@ -105,6 +109,7 @@ def run(args, profile, resolve_sources):
             raise ValueError("--preparation-source requires --sync-range")
         window["preparation_source"] = str(args.preparation_source.resolve(strict=True))
     settings = dict(
+        **export_options,
         **window,
         mode=mode,
         hands=hands, present_hands=hands, single_hand_pipeline=single_policy,
@@ -121,6 +126,7 @@ def run(args, profile, resolve_sources):
     deterministic = profile.get("deterministic_contour", cfg.get("overrides", {}).get("parameters", {}).get("deterministic_contour", False))
     execution_profile = {"sync_mode": "imu_gyro", **profile} if "sync_mode" not in cfg.get("overrides", {}).get("parameters", {}) else profile
     actual = provenance(REPO,cfg,name,hands,weights,obs,seed,placement,single_config,deterministic,physical,execution_profile)
+    actual["effective_parameters"].update(export_options)
     if stability.get("step4_robust_recovery") and not full_fit:
         raise ValueError("step4_robust_recovery requires the unified v4 fitting pipeline")
     if stability.get(wrist_stability.GEOMETRY_GUARD) and not full_fit:
@@ -316,6 +322,7 @@ def run(args, profile, resolve_sources):
             if not obs.exists():
                 archive(inference, obs)
         config = dict(
+            **export_options,
             **window,
             mode="from_raw",
             fit_method="legacy",

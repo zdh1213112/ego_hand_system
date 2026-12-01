@@ -48,7 +48,7 @@ def prepare(group,out,*,hands=("left","right")):
     np.savez_compressed(out/'sequence.npz',**seq)
     return {'valid_hand_poses':int(seq['pose_valid'].sum())}
 
-def export(group,out,*,single_observer=None,signed_reference=True,hands=("left","right")):
+def export(group,out,*,single_observer=None,signed_reference=True,hands=("left","right"),frame_selection=None):
     paired=group/'paired_input';native=group/'native'
     seq=arrays(out/'sequence.npz','joints_2d_mano','joints_3d_glove','joints_2d_glove','isolated_pose','pass_surface','tip_relaxed','cuff_points_observed','pose_valid')
     cams=[CameraCalibration.load(native/f'calibration/camera{i}.json') for i in range(4)]
@@ -105,8 +105,15 @@ def export(group,out,*,single_observer=None,signed_reference=True,hands=("left",
                 if single and blocked[t,c,next(iter(qualified))]=='exclude':continue
                 if not qualified:continue
                 fr=frames[t];frame=int(fr[f'camera{c}_frame_index'])
-                im=out/'images'/f'{image_n:06}.jpg'
                 orig=next((v[2] for v in qualified.values() if v[2]),None)
+                if frame_selection is not None:
+                    keep={s for s,(label,_,_) in qualified.items() if frame_selection.keep(t,c,s,label)}
+                    image = str((paired/orig['image']).resolve()) if orig else (f'images/{image_n:06}.jpg' if keep else None)
+                    for s,(label,_,_) in qualified.items():
+                        frame_selection.record(t,c,s,frame,label,image)
+                    qualified={s:v for s,v in qualified.items() if s in keep}
+                    if not qualified:continue
+                im=out/'images'/f'{image_n:06}.jpg'
                 if orig:
                     if not im.exists():im.symlink_to((paired/orig['image']).resolve())
                 else:
@@ -127,4 +134,6 @@ def export(group,out,*,single_observer=None,signed_reference=True,hands=("left",
                 image_n+=1
     finally:
         for cap in videos.values():cap.release()
+    if frame_selection is not None:
+        frame_selection.save(out)
     return dict(labels=n,images=image_n)

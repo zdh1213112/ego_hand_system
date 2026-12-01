@@ -58,7 +58,10 @@ def corrections(root, work, train, index, cfg):
         return {}, {}
     images = defaultdict(dict)
     for row in index:
-        images[row["sync_index"]][int(row["camera"][-1])] = root / row["image"]
+        camera = row["camera"]
+        source = root / row["image"] if row["image"] else (
+            root/f"native/processed/ego/normalized_multiview/cameras/{camera}/video.mp4", row["source_frame_index"])
+        images[row["sync_index"]][int(camera[-1])] = source
     cameras = root / "native/processed/ego/normalized_multiview/calibration"
     evidence = verify(track, proposal, cameras, images, cfg["optics"])
     np.savez_compressed(work / "pinky_evidence.npz", **evidence)
@@ -117,7 +120,14 @@ def build(root, dst, final, cfg, alert_thresholds=None):
     valid_sides = {s for s, _ in case.indexed(case.hands)}
     if any(r["side"] not in valid_sides for r in index):
         raise ValueError("Index contains an unrecorded physical side")
-    fit, selected = corrections(root, review, train, index, cfg) if "right" in case.hands else ({}, {})
+    selection = summary.get("export_frame_selection")
+    full = index
+    if selection:
+        from recordings.export_selection import full_rows, counts, save_final_poses
+        full = list(full_rows(root))
+        cut = load(root/"splits.json")["val_starts_at"][root.name]
+        train = [r for r in full if r["sync_index"] < cut]
+    fit, selected = corrections(root, review, train, full, cfg) if "right" in case.hands else ({}, {})
     from recordings.anatomy_audit import export_issues
     unsupported = export_issues(root, review, fit, selected)
     accepted, changed, removed = [], [], []
@@ -196,8 +206,18 @@ def build(root, dst, final, cfg, alert_thresholds=None):
         rejected_count=summary["rejected_count"] + len(removed),
         approved_for_training=False,
     )
+    if selection:
+        save_final_poses(root, review, full, cut, unsupported, fit, selected)
+        eligible = (r for r in full if r["sync_index"] >= cut or (r["sync_index"],r["side"]) not in unsupported)
+        summary["export_frame_selection"] = counts(case.config["export_frame_selection"], eligible, accepted, case.hands)
     write_json(dst / "summary.json", summary)
-    verify_loaders(dst, REPO)
+    full_check = selection or getattr(case, 'config', {}).get('step12_stratified_check')
+    if full_check:
+        from recordings.stratified_check import validate_index
+        validate_index(dst)
+        verify_loaders(dst, REPO, full_export_check=True)
+    else:
+        verify_loaders(dst, REPO)
     profile = load(dst / "dataset_profile.json")
     profile["dataset_root"] = str(final)
     if "manifest" in profile["geometry_validation"]:
@@ -215,7 +235,7 @@ def build(root, dst, final, cfg, alert_thresholds=None):
     with (native / "multiview_frames.csv").open() as f:
         clock = list(csv.DictReader(f))
     paths = {(r["sync_index"], 0, r["side"]): r for r in accepted if r["camera"] == "camera0"}
-    video = write_video(native, review, clock, paths, draw_label=draw, sync_range=case.config.get("sync_range"))
+    video = write_video(native, review, clock, paths, draw_label=draw, sync_range=getattr(case, "config", {}).get("sync_range"))
     with (dst / "export_sha256.csv").open("w") as f:
         writer = csv.writer(f)
         for folder in ("images", "labels"):
@@ -234,6 +254,10 @@ def build(root, dst, final, cfg, alert_thresholds=None):
         "dataset_profile.json",
         "review/camera0_full.mp4",
     ]
+    if full_check:
+        files.append("geometry_check.json")
+    if selection:
+        files.append("review/full_pose_evidence.npz")
     if alert_thresholds is not None:
         from recordings.quality_alerts import collect
 

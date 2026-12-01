@@ -54,7 +54,23 @@ def one_view(impath, guide, cfg):
     if np.min(np.linalg.norm(guide[:-1][valid[:-1]] - gp, axis=-1), initial=np.inf) < cfg["min_marker_distance_px"]:
         return None
     # Local image evidence for all named markers of this hand, independent of both predicted nail positions.
-    im = cv2.imread(str(impath), cv2.IMREAD_GRAYSCALE)
+    if isinstance(impath, tuple):
+        # Step 10 uses JPEG quality 95 for exposures without an upstream JPEG.
+        video, frame = impath
+        cap = cv2.VideoCapture(str(video), cv2.CAP_FFMPEG, [cv2.CAP_PROP_N_THREADS,1])
+        try:
+            if not cap.set(cv2.CAP_PROP_POS_FRAMES, frame):
+                raise OSError((video,frame))
+            ok, rgb = cap.read()
+            if not ok or round(cap.get(cv2.CAP_PROP_POS_FRAMES)) != frame+1:
+                raise OSError((video,frame))
+            ok, jpeg = cv2.imencode('.jpg',rgb,[cv2.IMWRITE_JPEG_QUALITY,95])
+            if not ok:raise OSError((video,frame))
+            im = cv2.imdecode(jpeg,cv2.IMREAD_GRAYSCALE)
+        finally:
+            cap.release()
+    else:
+        im = cv2.imread(str(impath), cv2.IMREAD_GRAYSCALE)
     if im is None:
         raise FileNotFoundError(impath)
     if np.any(gp > np.asarray(im.shape[::-1]) - cfg["image_margin_px"] - 1):
