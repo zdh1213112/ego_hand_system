@@ -127,7 +127,7 @@ def test_cohort_consumes_trimmed_seed(tmp_path,monkeypatch):
         elif args[0].name=='sdk_marker_gaps.py':
             (dest/'marker_gaps.npz').touch()
         else:
-            assert args[0].name=='dense_drive.py'
+            assert args[0].name=='dense_observations.py'
     monkeypatch.setattr(co,'run',downstream)
     co.prepare('rec')
     for hand in co.HANDS:

@@ -5,6 +5,10 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
+import time
+import zipfile
+import zlib
 
 import numpy as np
 
@@ -22,6 +26,8 @@ def source_for_solver(source, output):
     for path in sorted(source.glob('*_pilot.npz')):
         with np.load(path) as data:
             times = data['pair_indices']
+            if not len(times):
+                raise ValueError(f'{path} has no valid initial poses with a measured root')
             required = ('finger0_target', 'joints', 'vertices', 'hand_pose_pca', 'global_orient', 'translation')
             valid = np.ones(len(times), dtype=bool)
             reasons = {}
@@ -33,10 +39,11 @@ def source_for_solver(source, output):
                 raise ValueError(f'{path} has no valid initial poses with a measured root')
             target = dest / path.name
             if valid.all():
-                if not target.exists():
-                    target.symlink_to(os.path.relpath(path, dest))
-                if not target.samefile(path):
-                    raise ValueError(f'stale input {target}')
+                if not target.exists() or not target.samefile(path):
+                    temp = target.with_suffix('.pending.link')
+                    temp.unlink(missing_ok=True)
+                    temp.symlink_to(os.path.relpath(path, dest))
+                    temp.replace(target)
             else:
                 arrays = {}
                 for key in data:
@@ -54,23 +61,70 @@ def source_for_solver(source, output):
     return dest
 
 
+def validate_output(output, hands):
+    summary = json.loads((output / 'summary.json').read_text())
+    final = output / 'final'
+    expected = {f'{hand}_pilot.npz' for hand in hands}
+    if set(summary['hands']) != set(hands) or {p.name for p in final.glob('*_pilot.npz')} != expected:
+        raise ValueError(f'{output}: expected fitted hands {sorted(hands)}')
+    for hand in hands:
+        path = final / f'{hand}_pilot.npz'
+        with np.load(path, allow_pickle=False) as result:
+            times = result['pair_indices']
+            if times.ndim != 1 or len(times) != summary['hands'][hand]['kept']:
+                raise ValueError(f'{path}: kept frame count disagrees with summary')
+            for key in ('joints', 'vertices', 'translation', 'hand_pose_pca', 'global_orient',
+                        'predicted24', 'root_anchor_error_mm', 'marker_error_mm'):
+                values = result[key]
+                if values.shape[:1] != times.shape:
+                    raise ValueError(f'{path}: wrong frame count for {key}')
+                finite = np.isfinite(values)
+                if key == 'marker_error_mm':
+                    finite |= ~result['marker_valid']
+                valid = finite.all(axis=tuple(range(1, finite.ndim)))
+                if not valid.all():
+                    raise ValueError(f'{path}: nonfinite {key} at sync {times[~valid][:10].tolist()}')
+
+
+def archive_output(path):
+    if path.exists() or path.is_symlink():
+        path.rename(path.with_name(f'{path.name}.incomplete.{time.time_ns()}'))
+
+
+def reuse_reference(directory, hands):
+    reference = directory / 'reference'
+    if reference.exists():
+        try:
+            validate_output(reference, hands)
+            return True
+        except (KeyError, ValueError, OSError, EOFError, zipfile.BadZipFile, zlib.error) as exc:
+            print(f'[dense] Rebuilding {reference}: {exc}', flush=True)
+    # Invalidate dependents first so an interrupted rebuild cannot reuse old fits.
+    for name in ('bounded', 'contour'):
+        archive_output(directory / name)
+    return False
+
+
 def main():
     args = sys.argv[1:]
     source_pos = args.index('--source') + 1
     output = Path(args[args.index('--output') + 1]).resolve()
-    args[source_pos] = str(source_for_solver(Path(args[source_pos]).resolve(), output))
+    source = Path(args[source_pos]).resolve()
+    hands = [p.name.removesuffix('_pilot.npz') for p in sorted(source.glob('*_pilot.npz'))]
     # Both entry points export to <output_root>/legacy/<recording>, including single-recording runs.
     batch = next((p.parent.parent for p in output.parents if p.parent.name == 'legacy'), output.parent)
     logs = batch / 'logs'
     logs.mkdir(exist_ok=True)
     with (logs / 'dense_gpu.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        subprocess.run([sys.executable, '-Bu', str(SOLVER), *args], check=True)
-    for name in sorted((output / 'final').glob('*_pilot.npz')):
-        with np.load(name) as result:
-            for key in ('joints', 'vertices', 'translation', 'hand_pose_pca', 'global_orient', 'predicted24', 'root_anchor_error_mm'):
-                if not np.isfinite(result[key]).all():
-                    raise ValueError(f'nonfinite {key} in {name}')
+        args[source_pos] = str(source_for_solver(source, output))
+        with tempfile.TemporaryDirectory(dir=output.parent, prefix='.dense-') as scratch:
+            pending = Path(scratch) / output.name
+            args[args.index('--output') + 1] = str(pending)
+            subprocess.run([sys.executable, '-Bu', str(SOLVER), *args], check=True)
+            validate_output(pending, hands)
+            archive_output(output)
+            pending.rename(output)
 
 
 if __name__ == '__main__':

@@ -188,8 +188,12 @@ def fit_batch(model, arrays, axes, limits, triangles, attachment, sensor, start,
         out_of_range = ((components_after < lower-.002) | (components_after > upper+.002)).any((1,2,3))
         if out_of_range.any():
             raise ValueError('Stored MANO rotation failed the bounded parameter round trip')
+        finite = torch.isfinite(med) & torch.isfinite(worst) & torch.isfinite(increase)
+        for field in (vertices, joints, pose, predicted, orient, translation):
+            finite &= torch.isfinite(field).flatten(1).all(1)
+        finite &= ((torch.isfinite(err) & torch.isfinite(before_err)) | ~observed).all(1)
         reasons = torch.stack([med>2.5, worst>8., increase>MARKER_ALLOWANCE_MM,
-                               unresolved.any((1,2)), out_of_range], dim=1)
+                               unresolved.any((1,2)), out_of_range, ~finite], dim=1)
         out = dict(vertices=vertices,joints=joints,hand_pose_pca=pose,predicted24=predicted,
                    marker_error_mm=torch.nan_to_num(kept_errors))
         diagnostics = dict(reasons=reasons, per_marker_delta_mm=(err-before_err).masked_fill(~observed,0.),
@@ -272,7 +276,7 @@ def solve(args):
     scans=torch.as_tensor(np.asarray(data['hands_coeffs'])@np.asarray(data['hands_components']),
                           device=args.device,dtype=torch.float32)
     selection=json.loads(args.selection.read_text())['report']['hands']
-    reasons=('median_marker_residual','worst_marker_residual','added_marker_residual','disputed_sensor_turn','angle_bound')
+    reasons=('median_marker_residual','worst_marker_residual','added_marker_residual','disputed_sensor_turn','angle_bound','nonfinite_fit')
     report=dict(strategy='joint_refit_v6_bounded',approved_for_training=False,source=str(args.source.resolve()),
                 marker_allowance_mm=MARKER_ALLOWANCE_MM, angle_order=['twist','flexion','lateral'],
                 finger_order=list(finger_prior.FINGERS)+['thumb'], rejection_reasons=reasons, hands={})

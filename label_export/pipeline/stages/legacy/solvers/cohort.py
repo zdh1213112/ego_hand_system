@@ -11,6 +11,7 @@ import subprocess
 import sys
 
 import numpy as np
+from recordings.dense_observations import reuse_reference
 
 HERE = case.stage('nokov_label_training_20261118')
 
@@ -72,10 +73,8 @@ def prepare(group):
         run(dest/'gaps.log',[CODE/'sdk_marker_gaps.py','--context',opt/'context.json',
             '--skeleton',opt/'skeleton/aligned_skeleton.npz','--selection',opt/'selection/selection.json',
             '--calibrated',dest/'calibrated','--output',dest/'gaps'])
-    if not (dest/'reference/summary.json').exists():
-        solver = CODE/'dense_drive.py'
-        if (case.root/'native/marker_name_compatibility/source.json').is_file():
-            solver = case.ego/'label_export/pipeline/recordings/dense_observations.py'
+    if not reuse_reference(dest, case.hands):
+        solver = EGO/'label_export/pipeline/recordings/dense_observations.py'
         run(dest/'dense.log',[solver,'--selection',opt/'selection/selection.json',
             '--source',dest/'aligned','--output',dest/'reference','--joint-limit-weight',str(case.params['joint_limit_weight']),
             '--min-markers-per-finger',str(case.params['min_markers_per_finger']),'--sdk-marker-gaps',dest/'gaps/marker_gaps.npz'])
