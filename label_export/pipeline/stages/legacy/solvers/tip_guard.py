@@ -18,6 +18,40 @@ from fit_wide import WEIGHTS
 
 from rounds import Fit, apply_mounts, load
 
+PALM_MCP_LIMIT_MM = 0.65
+
+
+def backtrack_palm(out, before, q, result, save, excess):
+    """Shorten only infeasible palm updates, checking the reconstructed MANO output."""
+    scales = {}
+    initial_excess = excess(before["joints"]).max(1)
+    with np.load(out) as candidate:
+        deflection = candidate["joints"][:, ROOTS] - before["joints"][:, ROOTS]
+        delta = np.linalg.norm(deflection, axis=-1).max(1) * 1000
+    if not np.isfinite(delta).all():
+        raise ValueError("Nonfinite finger-root displacement in palm guard")
+    pending = np.flatnonzero(delta >= PALM_MCP_LIMIT_MM)
+    if not len(pending):
+        return scales
+    proposed = result.clone()
+    for scale in (0.5, 0.25, 0.125, 0.0):
+        # Keep translation fixed. A zero step restores the exact input parameters.
+        result[pending, :48] = torch.lerp(q[pending, :48], proposed[pending, :48], scale)
+        save()
+        with np.load(out) as candidate:
+            joints = candidate["joints"]
+            changes = np.linalg.norm(joints[pending][:, ROOTS] - before["joints"][pending][:, ROOTS], axis=-1) * 1000
+            valid = (changes < PALM_MCP_LIMIT_MM).all(1)
+            valid &= ~before["pass_surface"][pending] | candidate["pass_surface"][pending]
+            valid &= excess(joints).max(1)[pending] <= initial_excess[pending]
+        for sync in before["pair_indices"][pending[valid]]:
+            scales[str(int(sync))] = scale
+        pending = pending[~valid]
+        if not len(pending):
+            return scales
+    raise ValueError(f"Palm guard has no feasible update for syncs {before['pair_indices'][pending].tolist()}")
+
+
 @torch.no_grad()
 def run(group, hand, palm=False, *, study=HERE):
     folder = study / group
@@ -37,6 +71,7 @@ def run(group, hand, palm=False, *, study=HERE):
 
     first_excess = excess(before["joints"])
     ids = np.flatnonzero(first_excess.max(1) > 0)
+    scaled = {}
     if len(ids):
         fit = Fit(group, hand, bounds_folder=folder / "outward/bounds")
         fit.axes = finger_prior.rest_axes(
@@ -143,16 +178,14 @@ def run(group, hand, palm=False, *, study=HERE):
                 if change < 0.002:
                     break
             result[ix, :dims] = x
-        fit.store(
-            "four_mcp_tip_guard",
-            result,
-            np.arange(len(q)),
-            before["tip_relaxed"],
-            WEIGHTS[hand],
-            source=src,
-            destination=out,
-            mounts=dict(approved_for_training=np.array(False)),
-        )
+        def save():
+            fit.store("four_mcp_tip_guard", result, np.arange(len(q)), before["tip_relaxed"],
+                      WEIGHTS[hand], source=src, destination=out,
+                      mounts=dict(approved_for_training=np.array(False)))
+
+        save()
+        if palm:
+            scaled = backtrack_palm(out, before, q, result, save, excess)
     elif not out.exists():
         os.link(src, out)
     with np.load(out) as z:
@@ -170,7 +203,9 @@ def run(group, hand, palm=False, *, study=HERE):
                 (~before["pass_surface"] & z["pass_surface"]).sum()
             ),
         )
-        assert report["mcp_change_max_mm"] < (0.65 if palm else 0.001)
+        if scaled:
+            report["backtracked_scale_by_sync"] = scaled
+        assert report["mcp_change_max_mm"] < (PALM_MCP_LIMIT_MM if palm else 0.001)
         if len(ids):
             untouched = first_excess.max(1) <= 0
             np.testing.assert_array_equal(
