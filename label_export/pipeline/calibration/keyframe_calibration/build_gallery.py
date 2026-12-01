@@ -2,12 +2,16 @@
 """Publish the selected calibration views with masks, rejection reasons and contact sheets."""
 import argparse
 import json
+import sys
 from pathlib import Path
 
 import cv2
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(ROOT/'label_export/pipeline/calibration/full_silhouette'))
+from contour_masks import archive_member, read_mask
+
 REASONS = {
     'background_or_excessive_extent': '疑似连接背景／超出 marker 包络',
     'incomplete_marker_or_fingertip_coverage': '手指或 marker 覆盖不完整',
@@ -41,7 +45,19 @@ def main():
                  metrics=r['metrics'], reason='；'.join(REASONS[x] for x in r['reasons']))
         f['image'] = 'assets/' + f['image']
         if f['mask']:
-            f['mask'] = 'assets/' + f['mask']
+            archive, name = archive_member(f['mask'])
+            if archive is None:
+                f['mask'] = 'assets/' + f['mask']
+            else:
+                # The browser needs an ordinary image only when the user builds a gallery.
+                mask = read_mask(audit / f['mask'])
+                rgba = np.zeros((*mask.shape, 4), np.uint8)
+                rgba[:, :, 3] = mask * 255
+                f['mask'] = f'masks/{name}.png'
+                target = a.output / f['mask']
+                target.parent.mkdir(exist_ok=True)
+                if not cv2.imwrite(str(target), rgba):
+                    raise OSError(f'Cannot write gallery mask {target}')
         records.append(f)
         for reason in r['reasons']:
             counts[REASONS[reason]] = counts.get(REASONS[reason], 0) + 1

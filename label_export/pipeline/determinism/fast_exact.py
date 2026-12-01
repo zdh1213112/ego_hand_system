@@ -16,7 +16,7 @@ def resolve(config, *, dual_hand=True, batch=None):
     choices = config.get('fast_exact', {})
     if type(master) is not bool or not isinstance(choices, dict):
         raise ValueError('fast_exact_pipeline requires a boolean and fast_exact an object')
-    allowed = set(SWITCHES) | set(DEFERRED) | {'recording_queue'}
+    allowed = set(SWITCHES) | set(DEFERRED) | {'recording_queue', 'contour_mask_archive'}
     if set(choices) - allowed - {'worker_count'}:
         raise ValueError('Unknown fast_exact setting')
     if any(type(choices[key]) is not bool for key in choices.keys() & allowed):
@@ -32,6 +32,8 @@ def resolve(config, *, dual_hand=True, batch=None):
         batch = bool(os.environ.get(LOCK_ENV))
     queued = master and batch and choices.get('recording_queue', True)
     flags = {key: master and dual_hand and choices.get(key, True) for key in SWITCHES}
+    if master and dual_hand and choices.get('contour_mask_archive', False):
+        flags['contour_mask_archive'] = True
     flags.update(dict.fromkeys(DEFERRED, False))
     flags['recording_queue'] = queued
     flags['worker_count'] = count if flags['workers'] else 2
@@ -41,5 +43,6 @@ def resolve(config, *, dual_hand=True, batch=None):
 def environment(settings):
     flags = settings['fast_exact']
     result = {'EGO_FAST_'+name: str(int(flags[key])) for key, name in SWITCHES.items()}
+    result['EGO_FAST_CONTOUR_MASK_ARCHIVE'] = str(int(flags.get('contour_mask_archive', False)))
     result['EGO_FAST_WORKER_COUNT'] = str(flags['worker_count'])
     return result

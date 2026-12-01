@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Select conservative complete, uncontaminated mask candidates before subject calibration."""
-import argparse,json,sys
+import argparse,json,os,sys
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from itertools import groupby
 from pathlib import Path
 from time import monotonic
 import cv2,numpy as np
@@ -8,6 +11,8 @@ ROOT=Path(__file__).resolve().parents[4];sys.path.insert(0,str(ROOT/'label_expor
 from context import load_context
 from run import CameraCalibration
 from camera_models import project_points
+sys.path.insert(0,str(ROOT/'label_export/pipeline/calibration/full_silhouette'))
+from contour_masks import read_mask
 
 def quality(mask,points,seeds,wrist,axis,image):
  h,w=mask.shape;axis=axis/max(np.linalg.norm(axis),1e-9);p=seeds[3:];hull=cv2.convexHull(np.rint(seeds).astype(np.int32));hm=np.zeros_like(mask);cv2.fillConvexPoly(hm,hull,1);outside_hull=cv2.distanceTransform(1-hm,cv2.DIST_L2,3);outside_mask=cv2.distanceTransform(1-mask,cv2.DIST_L2,3);q=np.rint(p).astype(int);q[:,0]=np.clip(q[:,0],0,w-1);q[:,1]=np.clip(q[:,1],0,h-1);missing=outside_mask[q[:,1],q[:,0]];tips=missing[[4,8,12,16,20]]
@@ -32,28 +37,64 @@ def quality(mask,points,seeds,wrist,axis,image):
  if sharp<40:reasons.append('blur_or_low_detail')
  return metrics,reasons
 
+def score_group(records, audit_path, tracks, maps, cameras, reference):
+    """Score the observations of both hands using the same decoded JPEG."""
+    image = cv2.imread(str(audit_path / records[0]['image']))
+    scored = []
+    for record in records:
+        side = record['side']
+        index = maps[side][record['sync']]
+        camera = cameras[record['camera']]
+
+        def project(points):
+            points = points.copy()
+            points[:, 0] *= -1 if side == 0 else 1
+            base = points @ reference.T_base_camera[:3, :3].T + reference.T_base_camera[:3, 3]
+            xyz = (base - camera.T_base_camera[:3, 3]) @ camera.T_base_camera[:3, :3]
+            return project_points(camera, xyz)[0]
+
+        seeds = project(tracks[side]['target24'][index])
+        joints = project(tracks[side]['joints'][index])
+        mask_path = audit_path / record['mask']
+        metrics, reasons = quality(read_mask(mask_path), record['points'], seeds, joints[0],
+                                   joints[[5, 9, 13, 17]].mean(0) - joints[0], image)
+        scored.append(dict(camera=record['camera'], sync=record['sync'], side=side,
+                           accepted_quality=not reasons, reasons=reasons, metrics=metrics,
+                           image=str((audit_path / record['image']).resolve()), mask=str(mask_path.resolve()),
+                           points=record['points'], K=camera.K.tolist(), D=camera.distortion.tolist(),
+                           T_base_camera=camera.T_base_camera.tolist(), T_base_cam0=reference.T_base_camera.tolist()))
+    return scored
+
+
 def main():
  ap=argparse.ArgumentParser();ap.add_argument('--context',type=Path,required=True);ap.add_argument('--audit',type=Path,required=True);ap.add_argument('--source',type=Path,required=True);ap.add_argument('--output',type=Path,required=True);ap.add_argument('--max-calibration-frames',type=int,default=16);a=ap.parse_args()
  if a.output.exists():raise FileExistsError(a.output)
- a.output.mkdir(parents=True);c=load_context(a.context);audit=json.loads((a.audit/'data.js').read_text().removeprefix('window.CONTOUR_AUDIT=').strip().rstrip(';'));z=[np.load(a.source/f'{h}_pilot.npz') if (a.source/f'{h}_pilot.npz').is_file() else None for h in ['left','right']];maps=[{int(f):i for i,f in enumerate(t['pair_indices'])} if t is not None else {} for t in z];C0=CameraCalibration.load(c['dataset']/'calibration/camera0.json');cameras={cam:CameraCalibration.load(c['dataset']/'calibration'/f'{cam}.json') for cam in ['camera0','camera1','camera2','camera3']};scored=[];cv2.setNumThreads(2);last_image_path=None;image=None
+ a.output.mkdir(parents=True);c=load_context(a.context);audit=json.loads((a.audit/'data.js').read_text().removeprefix('window.CONTOUR_AUDIT=').strip().rstrip(';'));z=[np.load(a.source/f'{h}_pilot.npz') if (a.source/f'{h}_pilot.npz').is_file() else None for h in ['left','right']];maps=[{int(f):i for i,f in enumerate(t['pair_indices'])} if t is not None else {} for t in z];C0=CameraCalibration.load(c['dataset']/'calibration/camera0.json');cameras={cam:CameraCalibration.load(c['dataset']/'calibration'/f'{cam}.json') for cam in ['camera0','camera1','camera2','camera3']};scored=[];cv2.setNumThreads(2)
  candidates = [r for r in audit['records']
                if r['accepted'] and r['replay_exact'] and r['mask'] and r['sync'] in maps[r['side']]]
  total = len(candidates)
  print(f'keyframe selection 0 / {total}', file=sys.stderr, flush=True)
  next_progress = monotonic() + 5
- for done, r in enumerate(candidates, 1):
-  side=r['side']
-  i=maps[side][r['sync']];C=cameras[r['camera']]
-  def proj(p):
-   p=p.copy();p[:,0]*=(-1 if side==0 else 1);p=p@C0.T_base_camera[:3,:3].T+C0.T_base_camera[:3,3];p=(p-C.T_base_camera[:3,3])@C.T_base_camera[:3,:3];return project_points(C,p)[0]
-  seeds=proj(z[side]['target24'][i]);j=proj(z[side]['joints'][i]);mask=(cv2.imread(str(a.audit/r['mask']),cv2.IMREAD_UNCHANGED)[:,:,3]>0).astype(np.uint8);image_path=str(a.audit/r['image'])
-  if image_path!=last_image_path:image=cv2.imread(image_path);last_image_path=image_path
-  metrics,reasons=quality(mask,r['points'],seeds,j[0],j[[5,9,13,17]].mean(0)-j[0],image)
-  scored.append(dict(camera=r['camera'],sync=r['sync'],side=side,accepted_quality=not reasons,reasons=reasons,metrics=metrics,image=str((a.audit/r['image']).resolve()),mask=str((a.audit/r['mask']).resolve()),points=r['points'],K=C.K.tolist(),D=C.distortion.tolist(),T_base_camera=C.T_base_camera.tolist(),T_base_cam0=C0.T_base_camera.tolist()))
-  now = monotonic()
-  if done == total or now >= next_progress:
-   print(f'keyframe selection {done} / {total}', file=sys.stderr, flush=True)
-   next_progress = now + 5
+ archive_masks = os.environ.get('EGO_FAST_CONTOUR_MASK_ARCHIVE') == '1'
+ if archive_masks:
+  fields = ('target24', 'joints', 'global_orient', 'hand_pose_pca')
+  z = [{k: t[k] for k in fields} if t is not None else None for t in z]
+ groups = (list(rows) for _, rows in groupby(candidates, key=lambda r:r['image']))
+ def score_rows(group):
+  return score_group(group, a.audit, z, maps, cameras, C0)
+ with ExitStack() as resources:
+  if archive_masks:
+   pool = resources.enter_context(ThreadPoolExecutor(max_workers=min(4, int(os.environ.get('EGO_FAST_WORKER_COUNT', '4')))))
+   batches = pool.map(score_rows, groups)
+  else:
+   batches = map(score_rows, groups)
+  for batch in batches:
+   scored.extend(batch)
+   done = len(scored)
+   now = monotonic()
+   if done == total or now >= next_progress:
+    print(f'keyframe selection {done} / {total}', file=sys.stderr, flush=True)
+    next_progress = now + 5
  report=dict(stage='high_quality_candidate_selection_v3',selection_is_automatic_not_human_ground_truth=True,source_audit=str(a.audit.resolve()),holdout=c['holdout'],hands={})
  for side,hand in enumerate(['left','right']):
   if z[side] is None: report['hands'][hand]=dict(recorded=False); continue

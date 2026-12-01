@@ -14,13 +14,11 @@ import torch
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT / 'output/dependencies/nvdiffrast_runtime'))
 import nvdiffrast.torch as dr
+from contour_masks import read_mask
 
 
 def load_hand_mask(path):
-    rgba = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
-    if rgba is None:
-        raise FileNotFoundError(path)
-    mask = (rgba[:, :, 3] > 0).astype(np.uint8)
+    mask = read_mask(path)
     # White-glove color segmentation leaves black marker/seam speckles as holes.
     # Fill only enclosed <=64-pixel, <=16px-wide holes. Large pinch holes and all
     # gaps connected to the image exterior are preserved.
