@@ -1,10 +1,40 @@
 """Frame selection and the insufficient-observations exit status for spatial calibration."""
 from contextlib import closing
+import json
+import os
+from pathlib import Path
+import time
 
 from .dataset import SequentialVideoReader
 
 
 INSUFFICIENT_OBSERVATIONS = 3
+
+
+def track_frames(items, total, phase, operation):
+    """Publish scan counts for a live export, at most once per two seconds."""
+    target = os.environ.get('EGO_CALIBRATION_PROGRESS')
+    if not target:
+        yield from items
+        return
+    path = Path(target)
+    temporary = path.with_suffix('.tmp')
+    def report(done):
+        row = dict(phase=phase, operation=operation, done=done, total=total)
+        try:
+            temporary.write_text(json.dumps(row, ensure_ascii=False))
+            temporary.replace(path)
+        except OSError:
+            # Telemetry is optional and never participates in calibration acceptance.
+            pass
+    report(0)
+    last = time.monotonic()
+    for done, item in enumerate(items, 1):
+        yield item
+        now = time.monotonic()
+        if done == total or now - last >= 2:
+            report(done)
+            last = now
 
 
 def sampling_budgets(frame_count):

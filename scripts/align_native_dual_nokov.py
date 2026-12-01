@@ -22,7 +22,7 @@ sys.path.insert(0,str(ROOT.parent/'nokov_ego_hand_validation/integration/pipelin
 from align_nokov_cam0 import load_rigid,load_markers,interpolate_points,EDGES
 from refine_dark_markers_cam0 import detect_dark_markers,fit,error_summary,read_frames,project
 from calibrate_nokov_camera_multiframe import associate_with_shift_vote
-from ego_data.calibration_sampling import INSUFFICIENT_OBSERVATIONS, stream_camera0
+from ego_data.calibration_sampling import INSUFFICIENT_OBSERVATIONS, stream_camera0, track_frames
 
 
 def main():
@@ -76,7 +76,8 @@ def main():
     previews = {}
     def correspondences(correction,second=False):
         records=[]
-        for frame, image in sampled_images():
+        operation = '标记点精配' if second else '标记点初配'
+        for frame, image in track_frames(sampled_images(), len(indices), 0, operation):
             if not second and frame in preview_indices:
                 previews[frame] = image
             if second and (frame//stride)%5==0:continue

@@ -59,7 +59,7 @@ def geometry_pass(metrics):
 
 
 def main():
-    from ego_data.calibration_sampling import INSUFFICIENT_OBSERVATIONS
+    from ego_data.calibration_sampling import INSUFFICIENT_OBSERVATIONS, track_frames
     p=argparse.ArgumentParser(description=__doc__)
     for name in ['dataset','aligned-nokov','seed-alignment','output']:p.add_argument('--'+name,type=Path,required=True)
     p.add_argument('--max-calibration-frames',type=int,default=180)
@@ -87,7 +87,8 @@ def main():
         targets={int(rows[i][name+'_frame_index']):i for i in indices}
         cap=cv2.VideoCapture(str(a.dataset/'cameras'/name/'video.mp4'));visible=[0,0]
         try:
-            for source in range(max(targets)+1):
+            frames = range(max(targets)+1)
+            for source in track_frames(frames, len(frames), 1, f'{name} 视频扫描'):
                 ok,image=cap.read()
                 if not ok:raise RuntimeError(f'{name} ended at {source}')
                 if source not in targets:continue

@@ -1,4 +1,5 @@
 from pathlib import Path
+import json
 import subprocess
 import sys
 
@@ -8,7 +9,19 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'label_export'))
 sys.path.insert(0, str(ROOT / 'label_export/pipeline'))
 from stages.raw import run_calibration
-from ego_data.calibration_sampling import INSUFFICIENT_OBSERVATIONS, sampling_budgets
+from ego_data.calibration_sampling import INSUFFICIENT_OBSERVATIONS, sampling_budgets, track_frames
+
+
+def test_frame_progress_counts_completed_work_without_changing_samples(tmp_path, monkeypatch):
+    path = tmp_path / 'progress.json'
+    monkeypatch.setenv('EGO_CALIBRATION_PROGRESS', str(path))
+    times = iter((0, 3, 3.5))
+    monkeypatch.setattr('ego_data.calibration_sampling.time.monotonic', lambda: next(times))
+    frames = track_frames(['a', 'b'], 2, 1, 'camera2 视频扫描')
+    assert next(frames) == 'a' and json.loads(path.read_text())['done'] == 0
+    assert next(frames) == 'b' and json.loads(path.read_text())['done'] == 1
+    assert list(frames) == []
+    assert json.loads(path.read_text()) == dict(phase=1, operation='camera2 视频扫描', done=2, total=2)
 
 
 @pytest.mark.parametrize(('frames', 'budgets'), [
