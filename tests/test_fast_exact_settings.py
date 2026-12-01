@@ -59,3 +59,10 @@ def test_contour_mask_archive_requires_explicit_option():
     assert environment(resolve(config))['EGO_FAST_CONTOUR_MASK_ARCHIVE'] == '1'
     assert environment(resolve(config, dual_hand=False))['EGO_FAST_CONTOUR_MASK_ARCHIVE'] == '0'
     assert resolve(resolve(config)) == resolve(config)
+
+
+def test_dense_mask_inputs_is_opt_in():
+    assert 'dense_mask_inputs' not in resolve({'fast_exact_pipeline':True})['fast_exact']
+    config={'fast_exact_pipeline':True,'fast_exact':{'dense_mask_inputs':True}}
+    assert resolve(config)['fast_exact']['dense_mask_inputs']
+    assert 'dense_mask_inputs' not in resolve(config,dual_hand=False)['fast_exact']

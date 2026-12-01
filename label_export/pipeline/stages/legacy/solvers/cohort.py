@@ -47,10 +47,11 @@ def prepare(group):
     if not (calibration/'preparation.json').exists():
         prepare_recording(opt,calibration)
     if not (calibration/'fit/summary.json').exists():
+        cache_args = ['--cache-mask-inputs'] if case.config.get('fast_exact', {}).get('dense_mask_inputs') else []
         run(dest/'fit.log',[CODE/'fit.py','--context',opt/'context.json','--selection',opt/'selection/selection.json',
             '--source',calibration/'aligned','--skeleton',opt/'skeleton/aligned_skeleton.npz','--hands',*case.hands,
             '--output',calibration/'fit','--anat-weight','.01','--normal-min','-.002','--final-silhouette',
-            '--root-offset','free','--wrist-marker-weight','0','--joint-limit-weight',str(case.params['joint_limit_weight'])])
+            '--root-offset','free','--wrist-marker-weight','0','--joint-limit-weight',str(case.params['joint_limit_weight']),*cache_args])
     if not (dest/'calibrated').exists():
         (dest/'calibrated').symlink_to(calibration/'fit/final',target_is_directory=True)
     (dest/'aligned').mkdir(exist_ok=True)

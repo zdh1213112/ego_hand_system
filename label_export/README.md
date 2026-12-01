@@ -55,6 +55,7 @@ NOKOV 端提供刚体、骨架、marker 及手套描述。程序从 24 点手套
 ## 当前 v2 生产默认与验证范围
 
 - 双手窗口可在优化配置中显式设置 `fast_exact_pipeline=true` 和 `fast_exact.contour_mask_archive=true`。该开关默认关闭。开启时第 4 步用 `contours/masks.npz` 保存原分辨率二值掩码，选帧直接读取归档，并按图像并行计算质量指标。
+- 双手窗口可显式设置 `fast_exact_pipeline=true` 和 `fast_exact.dense_mask_inputs=true`，让第 4 步稠密求解里的二次拟合复用同一视图的静态掩码目标和相机标定张量。该开关默认关闭。
 - 确定性轮廓和已签收的无损提速默认开启。标签拟合使用 SDK 骨链、NOKOV 标记点和实拍亮斑，保留静态姿态先验，动态 WiLoR 权重读取为零。
 - `auto_fallback` 先做陀螺仪同步，达到 `strong` 即采用，否则由加速度和四机亮斑复核。多段录制中两种同步口径相差约 8 ms，绝对时序精度仍缺独立物理时钟验证。
 - 单手和双手共用 v4，每只手分别拟合、导出和检查。质量报警列出具体手别和指标，供签收时复核。
