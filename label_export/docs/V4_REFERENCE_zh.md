@@ -6,6 +6,8 @@
 
 ## 单手和双手的导出结果
 
+v4 配方的顶层布尔开关 `wrist_reference_geometry_guard` 控制第 6 步腕部参考帧的几何检查。开启时，先检查原首选帧相对相机 0 的偏轴角和预计横移。偏轴超过 75°、±50 mm 内无根或横移绝对值达到 40 mm 时，程序依原评分检查其它已通过观测门槛的候选。全部几何候选均退化时，保留首选帧的多帧腕点并施加 0 mm 额外横移。发生改选或归零时，每手决策记录在拟合目录的 `review/adaptive_wrist/selection.json` 和最终的 `optimized/review/quality_alerts.json`，字段为 `wrist_reference_geometry`。显式设置 `false` 可使用原选帧流程。
+
 | 录制内容 | 实际执行的流程 | 训练格式标签，相对本次输出目录 |
 | --- | --- | --- |
 | 双手，各有完整 24 点手套定义 | 自适应双腕、解剖和 MCP 拟合，逐曝光导出，再对训练划分执行 v4 右小指修正和异常样本剔除 | `optimized/labels/`，读取 `optimized/train.jsonl` 和 `optimized/val.jsonl` |

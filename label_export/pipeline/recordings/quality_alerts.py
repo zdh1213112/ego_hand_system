@@ -127,8 +127,15 @@ def collect(root, dataset, thresholds):
             "held_spots": len(errors), "held_median_px": median, "held_p95_px": p95,
             "failed_19": failures, "passed_19": 19 - len(failures) if joints else 0,
         }
-    return {"recording": case.recording, "optics_source": "step12_held_all_on_exported_syncs",
-            **evaluate(measures, thresholds)}
+    report = {"recording": case.recording, "optics_source": "step12_held_all_on_exported_syncs",
+              **evaluate(measures, thresholds)}
+    from recordings.wrist_stability import GEOMETRY_GUARD, resolve
+    if resolve(case.config).get(GEOMETRY_GUARD):
+        from recordings.wrist_geometry import reference_events
+        events = reference_events(root)
+        if events:
+            report['wrist_reference_geometry'] = events
+    return report
 
 
 if __name__ == "__main__":

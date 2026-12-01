@@ -110,6 +110,8 @@ def run(args, profile, resolve_sources):
     actual = provenance(REPO,cfg,name,hands,weights,obs,seed,placement,single_config,deterministic,physical,execution_profile)
     if stability.get("step4_robust_recovery") and not full_fit:
         raise ValueError("step4_robust_recovery requires the unified v4 fitting pipeline")
+    if stability.get(wrist_stability.GEOMETRY_GUARD) and not full_fit:
+        raise ValueError("wrist_reference_geometry_guard requires the unified v4 fitting pipeline")
     mcp_auto = actual["effective_parameters"][mcp_auto_select.OPTION]
     sync_mode = actual["effective_parameters"]["sync_mode"]
     if not full_fit and sync_mode != "imu_gyro":

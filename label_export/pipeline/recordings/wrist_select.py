@@ -100,7 +100,7 @@ def cuff_axes(c):
     return np.stack((ex,ey,np.cross(ex,ey)),axis=1), norm(y)
 
 
-def evaluate_hand(group, hand, aligned,pivot,motion, rgb, signed):
+def evaluate_hand(group, hand, aligned,pivot,motion, rgb, signed, geometry_inputs=None):
     data = motion_source(motion,group,hand)
     times = data['pair_indices']
     if len(times)<2:
@@ -176,13 +176,28 @@ def evaluate_hand(group, hand, aligned,pivot,motion, rgb, signed):
     scale=np.maximum(np.percentile(values,75,axis=0)-np.percentile(values,25,axis=0),[1,1,1,.5,1])
     for e,v in zip(candidates,values):
         e['score']=float(np.maximum(0,(v-values.min(0))/scale).mean())
-    best=min(candidates,key=lambda e:(e['score'],-e['views'],abs(e['reach_mm']-q75),e['sync']))
+    ordered=sorted(candidates,key=lambda e:(e['score'],-e['views'],abs(e['reach_mm']-q75),e['sync']))
+    best=ordered[0]
     classic=next((e for e in candidates if e['sync']==baseline),None)
     if classic and classic['score']<=best['score']+0.5:
         best=classic
+    decision=None
+    if geometry_inputs is not None:
+        from recordings.wrist_geometry import check_anchor, select_reference
+        camera, transform, shape_sync = geometry_inputs
+        with np.load(motion/group/'final'/(hand+'_pilot.npz')) as z:
+            initial=z['wrist_local']
+        def check(sync):
+            def project_x(xyz):
+                return project(xyz[None],transform,camera,int(hand=='right'))[0,0]
+            return check_anchor(sync,times[valid],tracks[sync][valid],cuff[valid],
+                                initial,shape_sync,project_x)
+        best,decision=select_reference(best,ordered,check)
     t=best['sync']
     result=dict(status='selected',sync=t,baseline=baseline,chosen=best,candidates=entries,
                 holdout_start=int(cutoff),selection_blocks=[0,1,3],score_features=fields)
+    if decision:
+        result['wrist_reference_geometry']=decision
     held=valid&(block==2)&(np.abs(times-t)>120)
     if held.any():
         loc=np.einsum('nij,nj->ni',basis,tracks[t]-cuff.mean(1))*1000
@@ -202,13 +217,22 @@ def evaluate_hand(group, hand, aligned,pivot,motion, rgb, signed):
     return result
 
 
-def run(root,group,out,historical=False):
+def run(root,group,out,historical=False, *, geometry_guard=False):
     out.mkdir(parents=True,exist_ok=True)
     native,aligned,pivot,motion=layout(root,group,historical)
     hands=SIDES if historical else from_root(root)
     rgb=candidate_rgb(native,aligned,pivot,out,hands)
     signed=WORK/'signed_labels_20261120'/group if historical else None
-    results={h:evaluate_hand(group,h,aligned,pivot,motion,rgb[h],signed) for h in hands}
+    inputs={}
+    if geometry_guard:
+        cams,transforms,_=source_geometry(native)
+        optimized=root/'native/optimized_stride4'
+        if historical:
+            groups=json.loads((WORK/'nov16_pipeline_20261116_230405/status.json').read_text())['groups']
+            optimized=next(Path(v['dataset']).resolve().parents[4] for k,v in groups.items() if k.startswith(group))
+        shapes=json.loads((optimized/'selection/selection.json').read_text())['report']['hands']
+        inputs={h:(cams[0],transforms[0],shapes[h]['calibration_sync']) for h in hands}
+    results={h:evaluate_hand(group,h,aligned,pivot,motion,rgb[h],signed,inputs.get(h)) for h in hands}
     write_json(out/'selection.json',dict(group=group,historical_evaluation=historical,hands=results))
     print(group,[(h,v['status'],v.get('sync'),v.get('baseline'),v.get('historical')) for h,v in results.items()],flush=True)
     return results

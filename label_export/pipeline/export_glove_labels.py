@@ -50,6 +50,10 @@ def validate(cfg):
 
     if resolve_stability(cfg).get('step4_robust_recovery') and cfg['mode'] != 'from_raw':
         raise ValueError('step4_robust_recovery requires raw fitting')
+    if resolve_stability(cfg).get('wrist_reference_geometry_guard') and (
+            cfg['mode'] != 'from_raw' or cfg.get('wrist_policy') != 'adaptive_measured'
+            or cfg.get('reuse_historical_005_wrist')):
+        raise ValueError('wrist_reference_geometry_guard requires adaptive_measured raw fitting')
     physical = resolve(cfg)["wilor_gate"] == "sdk_and_optics"
     if physical and (cfg.get("native_wilor") or cfg.get("wilor_observations")):
         raise ValueError("sdk_and_optics does not accept WiLoR observations")

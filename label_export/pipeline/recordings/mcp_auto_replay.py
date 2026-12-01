@@ -30,6 +30,10 @@ def frozen_inputs(source, recording, hands):
             raise ValueError(f"Step 07 geometry changed: {path}")
     support = [Path("review/wrist_targets.json"),
                Path("native/processed/alignment/synchronization/imu_nokov_sync.json")]
+    from recordings.wrist_stability import GEOMETRY_GUARD, resolve
+    if resolve(read(source/"records/raw_case.json")).get(GEOMETRY_GUARD):
+        path = Path("review/adaptive_wrist/selection.json")
+        result[str(path)] = digest(source/path)
     for hand in hands:
         support.append(pre / f"{hand}_observations.npz")
         support.append(Path("legacy_stages") / f"{recording}_soft35_20261119/calibration/{hand}_split.json")
@@ -51,6 +55,11 @@ def prepare(source, branch, config):
     for path in (root / "records", root / "review", work):
         path.mkdir(parents=True, exist_ok=True)
     link(source / "native", root / "native")
+    from recordings.wrist_stability import GEOMETRY_GUARD, resolve
+    if resolve(config).get(GEOMETRY_GUARD):
+        decision = Path("review/adaptive_wrist/selection.json")
+        (root/decision.parent).mkdir(exist_ok=True)
+        link(source/decision, root/decision)
     if (source / "converted").is_dir():
         link(source / "converted", root / "converted")
     for name in ("wrist_targets.json", "wrist_preview", "step04_preview"):

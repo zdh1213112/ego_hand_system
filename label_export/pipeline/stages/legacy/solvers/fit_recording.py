@@ -14,7 +14,8 @@ from common import HERE, OPT, ROOT, TIPS, geometry, load, output, save, summary,
 
 from fit_sequence import source_hand, fit_from_reference
 
-from fit_cuff import complete_rotations, fit
+from fit_cuff import fit
+from recordings.wrist_geometry import cuff_template
 
 from lock_sequence import lock
 
@@ -97,13 +98,7 @@ def prepare(group, hand):
         del ref
     # Estimate a fixed cuff triangle in the same local coordinate gauge as the subject's initial calibration.
     complete = cuffs[seen & ~held]
-    old = data["wrist_local"]
-    center = old.mean(0)
-    template = old.copy()
-    for _ in range(4):
-        rotations = complete_rotations(template, complete)
-        template = np.median((complete - complete.mean(1, keepdims=True)) @ rotations, axis=0)
-        template += center - template.mean(0)
+    template = cuff_template(data["wrist_local"], complete)
     del data
     base = dest / "baseline"
     base.mkdir(exist_ok=True)

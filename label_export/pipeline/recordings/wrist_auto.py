@@ -10,6 +10,7 @@ import time
 PIPE = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(PIPE))
 from recordings.wrist_select import run
+from recordings.wrist_stability import GEOMETRY_GUARD, resolve
 from recordings.preview import wrist_review, verify_review
 from stages.signed import write_json
 from stages.fingerprint import digest
@@ -35,7 +36,8 @@ def finalize(root,cfg,keep_previous=False):
         return [review/'wrist_targets.json',proof,decision,review/'WRIST_REVIEW.md']
     if (root/'records/step07/run_record.json').exists():
         raise ValueError(f'{group}: downstream export already started, cannot replace reference')
-    result=run(root,group,evidence)
+    guard=resolve(cfg).get(GEOMETRY_GUARD,False)
+    result=run(root,group,evidence,geometry_guard=guard)
     for extra in (56,112):
         if all(r['status']=='selected' for r in result.values()):
             break
@@ -47,7 +49,7 @@ def finalize(root,cfg,keep_previous=False):
         write_json(extra_case,case)
         from stages.raw_flow import run_phase
         run_phase('runner.py',extra_case,'pivot')
-        result=run(root,group,evidence)
+        result=run(root,group,evidence,geometry_guard=guard)
     failed=[h for h,r in result.items() if r['status']!='selected']
     if failed:
         write_json(evidence/'unusable.json',dict(status='insufficient_evidence',hands=failed,

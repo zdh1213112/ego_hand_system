@@ -32,6 +32,7 @@ def test_public_cutover_profile(tmp_path, monkeypatch, hands):
     settings = json.loads((out / "settings.json").read_text())
     recording = yaml.safe_load((out / "recording.yaml").read_text())
     assert settings["present_hands"] == hands
+    assert settings["wrist_reference_geometry_guard"] is recording["wrist_reference_geometry_guard"] is True
     assert settings["single_hand_pipeline"] == "unified_v4"
     assert settings["sync_mode"] == recording["sync_mode"] == "auto_fallback"
     assert settings["effective_sync_mode"] == "imu_gyro"

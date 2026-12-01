@@ -26,14 +26,7 @@ from observations import project
 
 from wrist_markers import NAMES
 
-def complete_rotations(template, points):
-    centered = template - template.mean(0)
-    u, singular, vt = np.linalg.svd(centered.T @ (points - points.mean(1, keepdims=True)))
-    if np.any(singular[:, 1] < 1e-6):
-        raise ValueError("A three-point set does not define a wrist plane")
-    flip = np.tile(np.eye(3), (len(points), 1, 1))
-    flip[:, 2, 2] = np.linalg.det(u @ vt)
-    return (u @ flip @ vt).transpose(0, 2, 1)
+from recordings.wrist_geometry import complete_rotations, ROOT_BOUND_M
 
 def rigid_wrists(mounts, goals, reference_orientation, reference_wrist, times, stamps):
     """Keep the calibrated cuff triangle fixed. Each correspondence retains its recorded name."""
@@ -81,13 +74,15 @@ def wrist_pivot(hand, prior, cuff_r, cuff_origin, seen, cam, transform, *, ancho
     if use.sum()<20:raise ValueError("Insufficient complete cuff observations for pivot calibration")
     local=np.einsum("nji,nj->ni",cuff_r,prior["joints"][:,0]-cuff_origin)
     pivot=np.median(local[use],axis=0)
+    if case.config.get('wrist_zero_shift_anchors', {}).get(hand) == anchor:
+        return pivot, times[use]
     idx=np.flatnonzero(times==anchor).item(); side=int(hand=="right")
     position=cuff_origin[idx]+cuff_r[idx]@pivot
     target_x=project(cuff_origin[idx:idx+1],transform,cam,side)[0,0]
     def delta(x):
         p=position+np.array([x,0.,0.])
         return float(project(p[None],transform,cam,side)[0,0]-target_x)
-    shift=brentq(delta,-.05,.05)
+    shift=brentq(delta,-ROOT_BOUND_M,ROOT_BOUND_M)
     return pivot+cuff_r[idx].T@np.array([shift,0.,0.]),times[use]
 
 def fit(hand, *, group=GROUP, prior_dir=PARENT, dest=DEST, anchor=883, calibration_mask=None, cuff_template=None):

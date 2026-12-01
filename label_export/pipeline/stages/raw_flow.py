@@ -65,7 +65,17 @@ def run(i,cfg,root):
         from .legacy.review import verify_wrist
         if not (root/'review/wrist_signoff.json').exists():raise ValueError('等待腕点签收 '+str(root/'review/WRIST_REVIEW.md'))
         accepted=verify_wrist(env)
-        data=json.loads(case.read_text());data['wrist_sync']=accepted;write_json(case,data)
+        data=json.loads(case.read_text());data['wrist_sync']=accepted
+        data.pop('wrist_zero_shift_anchors',None)
+        from recordings.wrist_stability import GEOMETRY_GUARD, resolve
+        if resolve(cfg).get(GEOMETRY_GUARD):
+            from recordings.wrist_geometry import reference_events
+            for h,event in reference_events(root).items():
+                if event['selected_sync']!=accepted.get(h):
+                    raise ValueError(f'{h}: wrist geometry decision differs from signed reference')
+                if event['action']=='zero_shift':
+                    data.setdefault('wrist_zero_shift_anchors',{})[h]=accepted[h]
+        write_json(case,data)
         phase('cuff');phase('anatomy')
         return [work/'direction_acceptance_20261119'/g/'distal_anatomy'/(h+'.npz') for h in present(cfg)]
     if i==8:

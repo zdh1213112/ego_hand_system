@@ -30,5 +30,6 @@
   "sync_mode": "auto_fallback",
   "single_hand_pipeline": "unified_v4",
   "step4_robust_recovery": true,
+  "wrist_reference_geometry_guard": true,
   "mcp_auto_select_on_alert": true
 }
