@@ -88,6 +88,8 @@ def test_gap_crossing_split_selects_nearest_retained_samples_on_both_sides():
 @pytest.mark.parametrize('overrides', [
     {'export_frame_selection': {'mode': 'off'}, 'step12_stratified_check': False},
     {'export_frame_selection': {'mode': 'motion'}},
+    {'parallel_hand_camera_fit': True},
+    {'parallel_hand_camera_fit': False},
     {'step12_stratified_check': True},
 ])
 def test_export_options_reach_the_public_recording_and_resume_settings(tmp_path, monkeypatch, overrides):
@@ -115,3 +117,7 @@ def test_export_options_reach_the_public_recording_and_resume_settings(tmp_path,
     settings = json.loads((out / 'settings.json').read_text())
     for cfg in (recording, settings, settings['effective_parameters']):
         assert {k: cfg[k] for k in ('export_frame_selection', 'step12_stratified_check') if k in cfg} == options(overrides)
+        if overrides.get('parallel_hand_camera_fit'):
+            assert cfg['parallel_hand_camera_fit'] is True
+        else:
+            assert 'parallel_hand_camera_fit' not in cfg

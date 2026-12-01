@@ -102,13 +102,13 @@ def measure(uv, cams):
     visible = np.isfinite(uv).all(-1) & (uv >= 0).all(-1) & (uv < size).all(-1)
     return a, (length >= 8) & visible[..., TRIPLES].all(-1)
 
-def prepare(group, hand):
+def prepare(group, hand, *, camera_tasks=None):
     dest = ROOT / group
     dest.mkdir(exist_ok=True)
     from recordings.gate import physical_gate
     if physical_gate():
         from recordings.physical_evidence import prepare as physical_prepare
-        return physical_prepare(group, hand, dest)
+        return physical_prepare(group, hand, dest, camera_tasks=camera_tasks)
     side = HANDS.index(hand)
     _, cams, rt, frames = geometry(group)
     sync = np.array(sorted(frames))

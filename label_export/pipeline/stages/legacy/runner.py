@@ -11,6 +11,28 @@ def save(path,value):
     path.parent.mkdir(parents=True,exist_ok=True)
     tmp=path.with_suffix('.tmp');tmp.write_text(json.dumps(value,indent=2,ensure_ascii=False)+'\n');tmp.replace(path)
 
+def mcp_hand(g, h, targets, policy):
+    import case_settings as case
+    import fit_outward, preserve_pose, batch_constraints, tip_guard
+    study = fit_outward.HERE
+    amount = targets[h]
+    if policy == 'auto_1dof':
+        from mcp_measure import measure
+        amount = measure(g, h, amount, case.root / 'review')['effective_mm']
+    elif policy == 'coarse_3tier':
+        from mcp_coarse import measure
+        amount = measure(g, h, amount, case.root / 'review')['effective_mm']
+    fit_outward.run(g,h,'mild',target_mm=amount)
+    preserve_pose.run(g,h);batch_constraints.run(g,h);tip_guard.run(g,h)
+    if json.loads((study/g/'final'/f'{h}_tip_guard.json').read_text())['remaining']:
+        tip_guard.run(g,h,palm=True);batch_constraints.run(g,h,tips_only=True)
+
+
+def refine_hand(g, h):
+    import refine_distal
+    refine_distal.solve(g, h, preserve_anatomy=True)
+
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('case',type=Path);parser.add_argument('phase',choices=['imports','dense','motion','pivot','cuff','anatomy','mcp'])
@@ -22,6 +44,10 @@ def main():
     from cohort import HERE,CODE,HANDS
     import fit_cohort,cohort,choose_clips,fast_pinky,fit_pivot,observations,lock_tips
     import fit_recording,fit_wide,observed,refine_distal,fit_outward,preserve_pose,batch_constraints,tip_guard,guard_mcp_angle
+    from stages.independent import task_pool, parallel_hands_available
+    parallel = case.config.get('parallel_hand_camera_fit', False)
+    parallel_hands = (parallel and len(case.hands) > 1 and args.phase in ('cuff', 'anatomy', 'mcp')
+                      and parallel_hands_available())
     g=case.recording;opt=case.optimized
     co=HERE/g;motion=case.stage('joint_motion_20261119')
     def call(name,*argv):
@@ -69,12 +95,22 @@ def main():
             a,s,c=fit_pivot.array_pack(g,h,extra,model=model)
             lock_tips.lock(g,h,fit_pivot.Trial(model,a,s,c,device),fit_pivot.OUT/g/h,'geometry6')
     elif args.phase=='cuff':
-        for h in case.hands:fit_recording.fit_hand(g,h)
+        with task_pool(parallel_hands, len(case.hands)) as apply:
+            apply(fit_recording.fit_hand, [(g, h) for h in case.hands])
     elif args.phase=='anatomy':
         observed.ROOT.mkdir(parents=True,exist_ok=True)
-        for h in case.hands:fit_wide.build(g,h)
-        for h in case.hands:observed.prepare(g,h)
-        for h in case.hands:refine_distal.solve(g,h,preserve_anatomy=True)
+        from recordings.gate import physical_gate
+        camera_workers = parallel and physical_gate()
+        jobs = [(g, h) for h in case.hands]
+        with task_pool(parallel_hands, len(jobs)) as fit_hands:
+            fit_hands(fit_wide.build, jobs)
+            if camera_workers:
+                with task_pool(True, 4) as fit_cameras:
+                    for h in case.hands:
+                        observed.prepare(g, h, camera_tasks=fit_cameras)
+            else:
+                fit_hands(observed.prepare, jobs)
+            fit_hands(refine_hand, jobs)
     elif args.phase=='mcp':
         sys.path.insert(0, str(case.assets.parent))
         from recordings import mcp_settings
@@ -83,19 +119,9 @@ def main():
         defaults = yaml.safe_load((case.assets.parent / 'defaults.yaml').read_text())
         targets = mcp_settings.amounts(case.config, defaults)
         study=fit_outward.HERE
-        for h in case.hands:
-            amount = targets[h]
-            if policy == 'auto_1dof':
-                from mcp_measure import measure
-                amount = measure(g, h, amount, case.root / 'review')['effective_mm']
-            elif policy == 'coarse_3tier':
-                from mcp_coarse import measure
-                amount = measure(g, h, amount, case.root / 'review')['effective_mm']
-            fit_outward.run(g,h,'mild',target_mm=amount)
-            preserve_pose.run(g,h);batch_constraints.run(g,h);tip_guard.run(g,h)
-            if json.loads((study/g/'final'/f'{h}_tip_guard.json').read_text())['remaining']:
-                tip_guard.run(g,h,palm=True);batch_constraints.run(g,h,tips_only=True)
-        for h in case.hands:guard_mcp_angle.run(g,h)
+        with task_pool(parallel_hands, len(case.hands)) as apply:
+            apply(mcp_hand, [(g, h, targets, policy) for h in case.hands])
+            apply(guard_mcp_angle.run, [(g, h) for h in case.hands])
         final=study/g/'final';archive=study/g/'before_mcp_angle_guard'
         if archive.exists():raise FileExistsError(archive)
         final.rename(archive);(study/'angle_guard'/g/'final').rename(final)

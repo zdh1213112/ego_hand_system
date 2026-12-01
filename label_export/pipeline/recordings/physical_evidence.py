@@ -8,24 +8,29 @@ from .clear_spots import facing, match, status, surface_normals
 from .gate import partition
 
 
-def collect(geometry, side, times, targets, valid, normals):
+def camera_spots(native, camera, calibration, transform, indices, side, targets, valid, normals):
     from observations import project, read_rgb
     from .preview import video
 
-    native, cameras, transforms, frames = geometry
-    dots = np.full((len(times), 4, 20, 2), np.nan, dtype=np.float32)
-    for camera in range(4):
-        guide = project(targets, transforms[camera], cameras[camera], side)
-        guide[~valid] = np.nan
-        front = facing(targets, normals, transforms[camera], side)
-        cap = video(native, camera)
-        try:
-            for i, t in enumerate(times):
-                image = read_rgb(cap, int(frames[int(t)][f'camera{camera}_frame_index']))
-                dots[i, camera] = match(image, guide[i], front[i])
-        finally:
-            cap.release()
+    guide = project(targets, transform, calibration, side)
+    guide[~valid] = np.nan
+    front = facing(targets, normals, transform, side)
+    dots = np.full((len(indices), 20, 2), np.nan, dtype=np.float32)
+    cap = video(native, camera)
+    try:
+        for i, frame in enumerate(indices):
+            dots[i] = match(read_rgb(cap, frame), guide[i], front[i])
+    finally:
+        cap.release()
     return dots
+
+
+def collect(geometry, side, times, targets, valid, normals, *, camera_tasks=None):
+    from itertools import starmap
+    native, cameras, transforms, frames = geometry
+    jobs = [(native, c, cam, transforms[c], [int(frames[int(t)][f'camera{c}_frame_index']) for t in times],
+             side, targets, valid, normals) for c, cam in enumerate(cameras)]
+    return np.stack(list((camera_tasks or starmap)(camera_spots, jobs)), axis=1)
 
 
 def errors(geometry, side, mounts, dots):
@@ -82,7 +87,7 @@ def clip_evidence(group, side, times, digit, data, alpha, targets, valid, triang
     return records, state
 
 
-def prepare(group, hand, dest):
+def prepare(group, hand, dest, *, camera_tasks=None):
     from anatomy_common import OPT, paths, physical
     from fit_wide import HANDS, source_track
     from audit import sdk_in_fit_space
@@ -105,7 +110,7 @@ def prepare(group, hand, dest):
         wide = physical(z['joints'], hand)
         mounts = z['predicted24'][:, 4:]
         normals = surface_normals(z['vertices'], z['faces'], z['attachment_faces'])
-        dots = collect(geo, side, times, z['target24'][:, 4:], z['marker_valid'][:, 4:], normals)
+        dots = collect(geo, side, times, z['target24'][:, 4:], z['marker_valid'][:, 4:], normals, camera_tasks=camera_tasks)
     visible_views, work, held = partition(times, side, dots.reshape(-1, 4, 5, 4, 2))
     wide_errors = errors(geo, side, mounts, dots).reshape(-1, 4, 5, 4)
     soft_errors = errors(geo, side, soft_mounts, dots).reshape(-1, 4, 5, 4)
