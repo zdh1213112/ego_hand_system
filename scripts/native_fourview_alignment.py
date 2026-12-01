@@ -59,6 +59,7 @@ def geometry_pass(metrics):
 
 
 def main():
+    from ego_data.calibration_sampling import INSUFFICIENT_OBSERVATIONS
     p=argparse.ArgumentParser(description=__doc__)
     for name in ['dataset','aligned-nokov','seed-alignment','output']:p.add_argument('--'+name,type=Path,required=True)
     p.add_argument('--max-calibration-frames',type=int,default=180)
@@ -115,11 +116,17 @@ def main():
         print(name,'RGB correspondences',sum(r['camera']==name for r in records),flush=True)
     train=[r for r in records if (r['frame']//stride)%5!=0];held=[r for r in records if (r['frame']//stride)%5==0]
     counts={n:sum(r['camera']==n for r in train) for n in names}
-    if any(v<50 for v in counts.values()):raise RuntimeError(f'Insufficient training observations per camera: {counts}')
+    if any(v<50 for v in counts.values()):
+        print(f'Insufficient training observations per camera: {counts}', file=sys.stderr)
+        raise SystemExit(INSUFFICIENT_OBSERVATIONS)
     correction=fit_shared(train,points,calibrations)
     by_camera={n:errors([r for r in held if r['camera']==n],points,correction,calibrations) for n in names}
     by_side={str(s):errors([r for r in held if r['side']==s],points,correction,calibrations) for s in (0,1) if present[s]}
-    accepted=geometry_pass(by_camera) and all(v.get('count',0)>=50 and v.get('median_px',1e9)<=12 for v in by_side.values())
+    sampled_cameras = {k:v for k,v in by_camera.items() if v['count'] >= 20}
+    sampled_sides = [v for v in by_side.values() if v['count'] >= 50]
+    enough = len(sampled_cameras) == len(by_camera) and len(sampled_sides) == len(by_side)
+    geometry_ok = geometry_pass(sampled_cameras) and all(v['median_px'] <= 12 for v in sampled_sides)
+    accepted = enough and geometry_ok
     status='accepted' if accepted else 'needs_review'
     C=np.eye(4);C[:3,:3]=Rotation.from_rotvec(correction[:3]).as_matrix();C[:3,3]=correction[3:]
     report=dict(status=status,optimization='shared NOKOV-to-camera SE3; independent native RGB spots in all four cameras; MANO articulation unchanged',camera_ids=names,
@@ -146,6 +153,7 @@ def main():
             cv2.putText(image,f'{name} sync={frame} {status}',(20,40),cv2.FONT_HERSHEY_SIMPLEX,1,(0,255,255),2);panels.append(cv2.resize(image,(768,480)))
         if panels:cv2.imwrite(str(a.output/f'{name}_preview.jpg'),np.vstack(panels))
     print(json.dumps(report,indent=2))
-    if not accepted:raise SystemExit(2)
+    if not accepted:
+        raise SystemExit(INSUFFICIENT_OBSERVATIONS if geometry_ok else 2)
 
 if __name__=='__main__':main()

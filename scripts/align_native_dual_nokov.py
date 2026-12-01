@@ -11,6 +11,7 @@ import argparse
 import csv
 import hashlib
 import json
+from functools import partial
 from pathlib import Path
 import sys
 import cv2
@@ -21,6 +22,7 @@ sys.path.insert(0,str(ROOT.parent/'nokov_ego_hand_validation/integration/pipelin
 from align_nokov_cam0 import load_rigid,load_markers,interpolate_points,EDGES
 from refine_dark_markers_cam0 import detect_dark_markers,fit,error_summary,read_frames,project
 from calibrate_nokov_camera_multiframe import associate_with_shift_vote
+from ego_data.calibration_sampling import INSUFFICIENT_OBSERVATIONS, stream_camera0
 
 
 def main():
@@ -62,10 +64,21 @@ def main():
     original=points@seed[:3,:3].T+seed[:3,3]
     cal=json.loads((a.dataset/'calibration/camera0.json').read_text());K=np.asarray(cal['K']);D=np.asarray(cal['distortion'])
     stride=max(1,len(rows)//a.max_calibration_frames);indices=list(range(0,len(rows),stride))
-    images,_=read_frames(a.dataset,indices)
+    # Sparse runs reuse decoded images for both association passes. Dense retries
+    # decode again for the second pass and retain only the six preview images.
+    if len(indices) <= 360:
+        images, _ = read_frames(a.dataset, indices)
+        def sampled_images():
+            return ((frame, images[frame]) for frame in indices)
+    else:
+        sampled_images = partial(stream_camera0, a.dataset, rows, indices, tuple(cal['image_size']))
+    preview_indices = indices[::max(1, len(indices)//6)][:6]
+    previews = {}
     def correspondences(correction,second=False):
         records=[]
-        for frame in indices:
+        for frame, image in sampled_images():
+            if not second and frame in preview_indices:
+                previews[frame] = image
             if second and (frame//stride)%5==0:continue
             per_frame=[]
             for side in (0,1):
@@ -74,7 +87,7 @@ def main():
                 finite=np.isfinite(xyz).all(-1)&(xyz[:,2]>.03);ids=np.flatnonzero(finite)
                 if len(ids)<8:continue
                 predicted=project(xyz[ids],correction,K,D)
-                detected=detect_dark_markers(images[frame],predicted,margin=80 if second else 125)
+                detected=detect_dark_markers(image,predicted,margin=80 if second else 125)
                 if not len(detected):continue
                 ii,jj,distance,shift=associate_with_shift_vote(predicted,detected,11 if second else 13,30 if second else 150)
                 if len(ii)<8 or (second and np.linalg.norm(shift)>20):continue
@@ -85,13 +98,19 @@ def main():
                 used.append(np.asarray(record['pixel']));records.append(record)
         return records
     records=correspondences(np.zeros(6));train=[r for r in records if (r['frame']//stride)%5!=0];held=[r for r in records if (r['frame']//stride)%5==0]
-    if len(train)<100 or len(held)<50:raise RuntimeError(f'insufficient real marker correspondences: train={len(train)}, held={len(held)}')
+    if len(train)<100 or len(held)<50:
+        print(f'insufficient real marker correspondences: train={len(train)}, held={len(held)}', file=sys.stderr)
+        raise SystemExit(INSUFFICIENT_OBSERVATIONS)
     correction=fit(train,original,K,D,np.zeros(6));refined=correspondences(correction,True)
     if len(refined)>=100:correction=fit(refined,original,K,D,correction)
     C=np.eye(4);C[:3,:3]=Rotation.from_rotvec(correction[:3]).as_matrix();C[:3,3]=correction[3:];T=C@seed
     metrics={name:error_summary(data,original,correction,K,D) for name,data in [('train',refined or train),('heldout',held)]}
     metrics['heldout_by_side']={str(side):error_summary([x for x in held if x['side']==side],original,correction,K,D) for side in (0,1) if present[side]}
-    geometry_ok=all(v.get('count',0)>=50 and v.get('median_px',1e9)<=12 for v in metrics['heldout_by_side'].values())
+    side_metrics = metrics['heldout_by_side'].values()
+    sampled_sides = [v for v in side_metrics if v['count'] >= 50]
+    enough = len(sampled_sides) == len(side_metrics)
+    residuals_ok = all(v['median_px'] <= 12 for v in sampled_sides)
+    geometry_ok = enough and residuals_ok
     sync_ok=sync.get('status')=='ok' and sync.get('confidence')=='strong'
     status='accepted' if geometry_ok and sync_ok else 'needs_review'
     summary=dict(status=status,geometry_ok=geometry_ok,sync_ok=sync_ok,time_mapping=mapping,T_cam0_head=T.tolist(),seed_alignment=str(a.seed_alignment.resolve()),
@@ -110,8 +129,8 @@ def main():
     np.savez_compressed(a.output/filename,joints_base_m=joints.astype(np.float32),valid=observed,reference_timestamp_ns=stamps,
         source_nokov=str(a.nokov.resolve()),marker_sets=np.array([n or '' for n in markersets]),hands_present=np.array(present),alignment_status=status)
     panels=[]
-    for frame in indices[::max(1,len(indices)//6)][:6]:
-        image=images[frame].copy()
+    for frame in preview_indices:
+        image=previews[frame].copy()
         for side,color in [(0,(60,240,60)),(1,(0,180,255))]:
             if not present[side]:continue
             xyz=physical[frame,side*24:(side+1)*24][selected];valid=np.isfinite(xyz).all(-1)&(xyz[:,2]>.03)
@@ -123,6 +142,9 @@ def main():
         cv2.putText(image,f'{status} sync {frame}',(20,45),cv2.FONT_HERSHEY_SIMPLEX,1.2,(0,255,255),2);panels.append(cv2.resize(image,(768,480)))
     cv2.imwrite(str(a.output/'dual_marker_preview.jpg'),np.vstack(panels))
     print(json.dumps(summary,indent=2))
-    if status!='accepted':raise SystemExit(2)
+    if status!='accepted':
+        if sync_ok and not enough and residuals_ok:
+            raise SystemExit(INSUFFICIENT_OBSERVATIONS)
+        raise SystemExit(2)
 
 if __name__=='__main__':main()
