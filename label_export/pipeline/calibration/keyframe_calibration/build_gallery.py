@@ -24,12 +24,16 @@ def main():
     a = ap.parse_args()
     d = json.loads(a.selection.read_text())
     audit = Path(d['report']['source_audit'])
-    original = json.loads((audit / 'data.js').read_text().removeprefix('window.CONTOUR_AUDIT=').strip().rstrip(';'))
+    original = json.loads((audit/'observations.json').read_text()) if (audit/'native_frame_index.sqlite').is_file() else json.loads((audit / 'data.js').read_text().removeprefix('window.CONTOUR_AUDIT=').strip().rstrip(';'))
     lookup = {(r['camera'], r['sync'], r['side']): r for r in original['records']}
     a.output.mkdir(parents=True, exist_ok=True)
     asset = a.output / 'assets'
     if not asset.exists():
         asset.symlink_to(audit.resolve(), target_is_directory=True)
+    import sys
+    sys.path.insert(0,str(Path(__file__).resolve().parents[4]/'scripts'))
+    from native_jpegs import Reader
+    images = Reader(audit)
     records = []
     counts = {}
     for r in d['records']:
@@ -39,12 +43,31 @@ def main():
         f.update(accepted=r['accepted_quality'], used_in_joint_fit=(r['camera'], r['sync']) in selected,
                  selected_for_calibration=(r['camera'], r['sync']) in selected,
                  metrics=r['metrics'], reason='；'.join(REASONS[x] for x in r['reasons']))
-        f['image'] = 'assets/' + f['image']
-        if f['mask']:
+        if images.db is not None:
+            dest = a.output / f['image']
+            dest.parent.mkdir(exist_ok=True)
+            if not dest.exists():
+                dest.write_bytes(images.jpeg(f['image']))
+        else:
+            f['image'] = 'assets/' + f['image']
+        if f['mask'] and '#' in f['mask']:
+            sys.path.insert(0, str(ROOT/'label_export/pipeline/calibration/full_silhouette'))
+            from contour_masks import read_mask
+            member = f['mask'].split('#', 1)[1]
+            mask = read_mask(audit / f['mask'])
+            f['mask'] = f'masks/{member}.png'
+            dest = a.output / f['mask']
+            dest.parent.mkdir(exist_ok=True)
+            rgba = np.zeros((*mask.shape,4), dtype=np.uint8)
+            rgba[:,:,3] = mask * 255
+            if not cv2.imwrite(str(dest),rgba):
+                raise IOError(dest)
+        elif f['mask']:
             f['mask'] = 'assets/' + f['mask']
         records.append(f)
         for reason in r['reasons']:
             counts[REASONS[reason]] = counts.get(REASONS[reason], 0) + 1
+    images.close()
     report = dict(observations=str(a.selection.resolve()), hands=d['report']['hands'],
                   original_views=len(original['records']), scored=len(records),
                   good=sum(r['accepted'] for r in records),
@@ -77,7 +100,11 @@ def main():
                 alpha = cv2.imread(str(a.output / r['mask']), cv2.IMREAD_UNCHANGED)[:, :, 3] > 0
                 overlay = image.copy()
                 overlay[alpha] = (.75 * image[alpha] + .25 * np.array([50, 240, 90])).astype(np.uint8)
-                x1, y1, x2, y2 = np.rint(r['bbox']).astype(int)
+                if 'bbox' in r:
+                    x1, y1, x2, y2 = np.rint(r['bbox']).astype(int)
+                else:
+                    x1, y1, width, height = cv2.boundingRect(alpha.astype(np.uint8))
+                    x2, y2 = x1 + width, y1 + height
                 x1, y1, x2, y2 = max(0, x1), max(0, y1), min(image.shape[1], x2), min(image.shape[0], y2)
                 tile = np.zeros((270, 400, 3), np.uint8)
                 for k, im in enumerate([image, overlay]):

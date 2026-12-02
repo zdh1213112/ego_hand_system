@@ -12,12 +12,23 @@ from recordings.preview import read_sample,video,decode
 from stages.signed import write_json
 
 
-def check(out,native_for):
+def check(out,native_for, *, transient_images=False):
+    from contextlib import ExitStack
+    import tempfile
+    with ExitStack() as files:
+        if transient_images:
+            temp = Path(files.enter_context(tempfile.TemporaryDirectory(prefix='.loader-', dir=out)))
+        else:
+            temp=out/'loader_audit';temp.mkdir(exist_ok=True)
+        return _check(out,native_for,temp,files,transient_images)
+
+
+def _check(out,native_for,temp,files,transient_images):
     sys.path.insert(0,str(PACKAGE.parents[1]/'training'))
     import wilor.datasets.glove_dataset as glove
     from unittest.mock import patch
     GloveDataset=glove.GloveDataset
-    report=out/'pixel_audit.json';proof=json.loads(report.read_text());temp=out/'loader_audit';temp.mkdir(exist_ok=True)
+    report=out/'pixel_audit.json';proof=json.loads(report.read_text())
     rows=[]
     for i,r in enumerate(proof['samples']):
         path=(out/r['sample']).resolve();sample=read_sample(path)
@@ -25,8 +36,16 @@ def check(out,native_for):
         try:im=decode(cap,sample['source_frame_index'])
         finally:cap.release()
         jpg=temp/f'{i:02}.jpg'
-        if not cv2.imwrite(str(jpg),im):raise IOError(jpg)
-        rows.append(dict(index=i,image=str(jpg.resolve()),label=str(path),side=sample['review_side'],
+        if transient_images:
+            import os
+            ok, encoded=cv2.imencode('.jpg',im)
+            if not ok:raise IOError(jpg)
+            fp=files.enter_context(os.fdopen(os.memfd_create(f'audit-{i}.jpg'),'wb'))
+            fp.write(encoded);fp.flush()
+            jpg=Path(f'/proc/self/fd/{fp.fileno()}')
+        elif not cv2.imwrite(str(jpg),im):
+            raise IOError(jpg)
+        rows.append(dict(index=i,image=str(jpg),label=str(path),side=sample['review_side'],
             sync_index=sample['review_sync'],camera=f"camera{sample['review_camera']}",source_frame_index=sample['source_frame_index']))
     manifest=temp/'index.jsonl';manifest.write_text(''.join(json.dumps(r)+'\n' for r in rows))
     ds=GloveDataset(manifest,camera_model='physical_kb')

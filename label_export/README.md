@@ -99,5 +99,10 @@ NOKOV 端提供刚体、骨架、marker 及手套描述。程序从 24 点手套
 
 - `"export_frame_selection": {"mode":"stride","stride":3}` 按原始同步帧号取 3 的倍数。也可以指定 `{"mode":"motion","threshold_px":5}`。每个机位和物理手分别追踪原图中 21 个 MANO 关节，只要任一关节相对上一次保留曝光移动至少 5 像素，就保留这次曝光。每条轨迹断档后的第一次曝光也会保留。`{"mode":"off"}` 关闭抽帧。
 - `"step12_stratified_check":true` 在训练和验证中分别按时间每 10 个有效同步帧抽取 1 个，并加入异常帧与原始轨迹缺口两端的可用帧。同一同步帧所有已导出的双手和机位进入同一份 `step12_deep_check.jsonl`。索引、帧关联、文件数、时间划分始终全查。启用开关时，v4 逐份执行几何、MANO 及训练读取检查，记录实际校验数。
+- 在签收版 v4 配置中设置 `"review_media_on_demand": true`，可按需生成复核媒体，默认关闭。第 6、12 步继续生成像素审计和几何证据，最终 v4 保留全量几何与 MANO 复算，并完成报警与选档。仅开启此选项时，真实训练读取沿用原有抽样。轮廓标定及 motion 阶段只保存原片路径、帧号、JPEG 质量和曝光名的小型 SQLite 索引。选帧和几何读图按需从原片取帧，在内存按原质量编码和解码。最终训练图直接保存对应的 JPEG 字节。第 4 步拟合轨迹直接传给随后阶段。运行 `python label_export/render_review_media.py <导出目录>` 可生成 `optimized/review/on_demand/`，内含三支复核视频、腕点与最终图板、四机叠图、最终 HTML viewer 及文件 SHA 清单。逐字节复现 MP4 需使用与导出相同的 FFmpeg 和 libx264。续跑省略该选项时沿用原导出的模式。
 
 切分点来自抽帧前的有效同步帧。v4 小指修正使用全帧训练姿态和原曝光图像，报警、解剖审计与自动选档使用全帧证据。`summary.json` 的 `export_frame_selection.by_hand_camera` 记录通过质量筛选后各手、各机位的保留数和删除数。
+
+需要在第 6 步签收前查看腕点时，可运行 `python label_export/render_review_media.py --wrist <fitting/legacy/录制名> <新的复核目录>`。关键帧复核沿用 `python label_export/pipeline/calibration/keyframe_calibration/build_gallery.py --selection <原始 selection.json> --output <新的复核目录>`。
+
+若要查看第 4 步被略过的 contour 拟合，请运行 `python label_export/joint_refit/export.py --context <optimized_stride4/context.json> --source <contour/final> --review-output <新的复核目录>`。第 5 步 motion 的旧版浏览器可运行 `python label_export/pipeline/calibration/marker_placement/build_label_viewer.py --dataset <motion/final/export/merged> --output <新的复核目录> --standalone`，该命令通过帧号索引在指定复核目录重建 JPEG。

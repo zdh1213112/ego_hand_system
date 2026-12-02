@@ -62,6 +62,7 @@ def main():
     p.add_argument('--max-reprojection-p95-px',type=float,default=60.)
     p.add_argument('--jpeg-quality',type=int,default=95)
     p.add_argument('--reuse-native-images-from',type=Path,help='reuse matching RGB frames from an earlier native export of this recording')
+    p.add_argument('--index-native-frames',action='store_true')
     a=p.parse_args()
     if a.sample_stride<0 or a.max_samples<0 or not 0<=a.bbox_margin<=1 or not 0<a.min_visible_vertex_fraction<=1 or not 1<=a.jpeg_quality<=100:
         p.error('invalid sampling, bounding-box or JPEG parameters')
@@ -203,7 +204,16 @@ def main():
     temporary=Path(tempfile.mkdtemp(prefix='.'+output.name+'.tmp-',dir=output.parent))
     try:
         import torch
-        (temporary/'images').mkdir();(temporary/'labels').mkdir()
+        from native_jpegs import initialize, Writer
+        archive = None
+        if a.index_native_frames:
+            if a.reuse_native_images_from:
+                raise ValueError("Archived native JPEGs require source video frames")
+            initialize(temporary)
+            archive = Writer(temporary, a.jpeg_quality)
+        else:
+            (temporary/'images').mkdir()
+        (temporary/'labels').mkdir()
         for item in pending:
             label=dict(item['label']);label['joints_2d']=torch.from_numpy(label['joints_2d'])
             np.save(temporary/item['metadata']['label'],label,allow_pickle=True)
@@ -227,6 +237,12 @@ def main():
                     reused+=1
                     del chosen[sync_id]
             if not chosen:continue
+            if archive is not None:
+                video = dataset/'cameras'/camera/manifest['storage']['video_filename']
+                for item in chosen.values():
+                    meta = item['metadata']
+                    archive.add(meta['image'], video, meta['source_frame_index'])
+                continue
             reader=SequentialVideoReader(dataset/'cameras'/camera/manifest['storage']['video_filename'],size)
             try:
                 for frame,item in sorted(chosen.items()):
@@ -234,6 +250,8 @@ def main():
                     if not cv2.imwrite(str(temporary/item['metadata']['image']),image,[cv2.IMWRITE_JPEG_QUALITY,a.jpeg_quality]):
                         raise RuntimeError('cannot save native frame')
             finally:reader.close()
+        if archive is not None:
+            archive.close()
         metadata=[x['metadata'] for x in pending]
         write_frame_index(temporary/'frames.jsonl',metadata)
         for filename,records in [('index.jsonl',metadata),('rejected.jsonl',rejected)]:

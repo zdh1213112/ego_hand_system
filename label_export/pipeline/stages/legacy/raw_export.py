@@ -55,13 +55,19 @@ def bundle(case):
     paired=src/'paired_input'
     if not (paired/'summary.json').exists():
         staged=src/'.paired_partial'
-        for d in ('labels','images'):(staged/d).mkdir(parents=True,exist_ok=True)
-        write_dataset(group,staged,tracks=tracks,metadata={'fit_method':'legacy','approved_for_training':False})
+        share_images = case.config.get('review_media_on_demand', False)
+        for d in (('labels',) if share_images else ('labels','images')):
+            (staged/d).mkdir(parents=True,exist_ok=True)
+        if share_images and (staged/'native_frame_index.sqlite').is_symlink():
+            (staged/'native_frame_index.sqlite').unlink()
+        write_dataset(group,staged,tracks=tracks,metadata={'fit_method':'legacy','approved_for_training':False},
+                      share_images=share_images)
         staged.rename(paired)
     prepare(src,case.root,hands=case.hands)
     from inputs import COMPAT
     compat=COMPAT/group;compat.mkdir(parents=True,exist_ok=True)
-    for name in ('index.jsonl','images','labels','summary.json'):link(paired/name,compat/name)
+    image_source = 'native_frame_index.sqlite' if (paired/'native_frame_index.sqlite').is_file() else 'images'
+    for name in ('index.jsonl',image_source,'labels','summary.json'):link(paired/name,compat/name)
     link(case.root/'sequence.npz',compat/'sequence.npz')
     return src
 

@@ -29,6 +29,8 @@ def main():
     sys.path.insert(0, str(args.project / 'scripts'))
     from wilor_label_projection import project_label_points
     from PIL import Image
+    from native_jpegs import ARCHIVE, Reader
+    source_frames = Reader(dataset) if (dataset / ARCHIVE).exists() else None
     rows = [json.loads(x) for x in (dataset / 'index.jsonl').read_text().splitlines() if x.strip()]
     if not rows:
         raise ValueError('Dataset index.jsonl is empty')
@@ -59,10 +61,18 @@ def main():
         if key not in frames:
             source = (dataset / row['image']).resolve()
             dest = output / 'images' / f'{len(frames):06d}{source.suffix}'
-            if dest.is_symlink() and dest.resolve() != source:
-                raise ValueError(f'Existing image link points elsewhere: {dest}')
-            if not dest.exists():
-                dest.symlink_to(source)
+            if source_frames is not None:
+                jpeg = source_frames.jpeg(row['image'])
+                if dest.exists() and (dest.is_symlink() or dest.read_bytes() != jpeg):
+                    raise ValueError(f'Viewer exposure changed: {dest}')
+                if not dest.exists():
+                    dest.write_bytes(jpeg)
+                source = dest
+            else:
+                if dest.is_symlink() and dest.resolve() != source:
+                    raise ValueError(f'Existing image link points elsewhere: {dest}')
+                if not dest.exists():
+                    dest.symlink_to(source)
             with Image.open(source) as image:
                 size = list(image.size)
             frames[key] = dict(camera=row['camera'], sync=row['sync_index'], source=key[0],
@@ -74,6 +84,8 @@ def main():
             bbox=np.asarray(sample['bbox']).tolist(), label=str(dataset / row['label']),
             K=np.asarray(sample['K']).tolist(), distortion=np.asarray(sample['distortion']).tolist(),
             fit_median_px=row.get('fit_reprojection_median_px')))
+    if source_frames is not None:
+        source_frames.close()
     data = dict(dataset=str(dataset), projection='native_raw / KB', faces=faces,
                 initial_sync=args.initial_sync, approved_for_training=summary.get('approved_for_training'),
                 personal_marker24_optimization_enabled=summary.get('personal_marker24_optimization_enabled', False),

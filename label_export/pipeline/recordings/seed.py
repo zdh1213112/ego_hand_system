@@ -15,6 +15,9 @@ def execute(out,placement,stride=4, *, sync_range=None):
     nokov=Path(json.loads(alignment.read_text())['source_nokov'])
     workers = os.environ.get("EGO_FAST_WORKER_COUNT", "4") if os.environ.get("EGO_FAST_WORKERS") == "1" else "2"
     tasks=[('baseline',[ego/'label_export/run_nokov_native_labels.py','--processed-session',processed,'--aligned-nokov',aligned/'aligned_nokov21.npz','--hand-side','auto','--cameras','camera0','camera1','camera2','camera3','--sample-stride','8','--max-samples','0','--device','cuda','--output',baseline]),('stride4',[Path(__file__).with_name('refit_entry.py'),'--dataset',processed/'ego/normalized_multiview','--alignment',alignment,'--aligned21',aligned/'aligned_nokov21.npz','--baseline',baseline,'--nokov',nokov,'--placement',placement,'--output',opt,'--sample-stride',str(stride),'--device','cuda','--workers',workers])]
+    case_path = out/'records/raw_case.json'
+    if case_path.is_file() and json.loads(case_path.read_text()).get('review_media_on_demand'):
+        tasks[1][1].append('--index-contour-frames')
     if sync_range is not None:
         for _, command in tasks:
             command.extend(['--sync-range', *map(str, sync_range)])

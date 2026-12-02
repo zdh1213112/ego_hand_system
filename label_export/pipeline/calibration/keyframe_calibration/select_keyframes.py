@@ -5,6 +5,8 @@ from pathlib import Path
 from time import monotonic
 import cv2,numpy as np
 ROOT=Path(__file__).resolve().parents[4];sys.path.insert(0,str(ROOT/'label_export/pipeline/calibration/personal_hand_calibration'))
+sys.path.insert(0,str(ROOT/'scripts'))
+from native_jpegs import Reader
 from context import load_context
 from run import CameraCalibration
 from camera_models import project_points
@@ -35,9 +37,10 @@ def quality(mask,points,seeds,wrist,axis,image):
 def main():
  ap=argparse.ArgumentParser();ap.add_argument('--context',type=Path,required=True);ap.add_argument('--audit',type=Path,required=True);ap.add_argument('--source',type=Path,required=True);ap.add_argument('--output',type=Path,required=True);ap.add_argument('--max-calibration-frames',type=int,default=16);a=ap.parse_args()
  if a.output.exists():raise FileExistsError(a.output)
- a.output.mkdir(parents=True);c=load_context(a.context);audit=json.loads((a.audit/'data.js').read_text().removeprefix('window.CONTOUR_AUDIT=').strip().rstrip(';'));z=[np.load(a.source/f'{h}_pilot.npz') if (a.source/f'{h}_pilot.npz').is_file() else None for h in ['left','right']];maps=[{int(f):i for i,f in enumerate(t['pair_indices'])} if t is not None else {} for t in z];C0=CameraCalibration.load(c['dataset']/'calibration/camera0.json');cameras={cam:CameraCalibration.load(c['dataset']/'calibration'/f'{cam}.json') for cam in ['camera0','camera1','camera2','camera3']};scored=[];cv2.setNumThreads(2);last_image_path=None;image=None
+ a.output.mkdir(parents=True);c=load_context(a.context);audit=json.loads((a.audit/'observations.json').read_text()) if (a.audit/'native_frame_index.sqlite').is_file() else json.loads((a.audit/'data.js').read_text().removeprefix('window.CONTOUR_AUDIT=').strip().rstrip(';'));z=[np.load(a.source/f'{h}_pilot.npz') if (a.source/f'{h}_pilot.npz').is_file() else None for h in ['left','right']];maps=[{int(f):i for i,f in enumerate(t['pair_indices'])} if t is not None else {} for t in z];C0=CameraCalibration.load(c['dataset']/'calibration/camera0.json');cameras={cam:CameraCalibration.load(c['dataset']/'calibration'/f'{cam}.json') for cam in ['camera0','camera1','camera2','camera3']};scored=[];cv2.setNumThreads(2);last_image_path=None;image=None
  candidates = [r for r in audit['records']
                if r['accepted'] and r['replay_exact'] and r['mask'] and r['sync'] in maps[r['side']]]
+ images = Reader(a.audit)
  total = len(candidates)
  print(f'keyframe selection 0 / {total}', file=sys.stderr, flush=True)
  next_progress = monotonic() + 5
@@ -47,13 +50,16 @@ def main():
   def proj(p):
    p=p.copy();p[:,0]*=(-1 if side==0 else 1);p=p@C0.T_base_camera[:3,:3].T+C0.T_base_camera[:3,3];p=(p-C.T_base_camera[:3,3])@C.T_base_camera[:3,:3];return project_points(C,p)[0]
   seeds=proj(z[side]['target24'][i]);j=proj(z[side]['joints'][i]);mask=(cv2.imread(str(a.audit/r['mask']),cv2.IMREAD_UNCHANGED)[:,:,3]>0).astype(np.uint8);image_path=str(a.audit/r['image'])
-  if image_path!=last_image_path:image=cv2.imread(image_path);last_image_path=image_path
+  if image_path!=last_image_path:image=images.image(r['image']);last_image_path=image_path
   metrics,reasons=quality(mask,r['points'],seeds,j[0],j[[5,9,13,17]].mean(0)-j[0],image)
   scored.append(dict(camera=r['camera'],sync=r['sync'],side=side,accepted_quality=not reasons,reasons=reasons,metrics=metrics,image=str((a.audit/r['image']).resolve()),mask=str((a.audit/r['mask']).resolve()),points=r['points'],K=C.K.tolist(),D=C.distortion.tolist(),T_base_camera=C.T_base_camera.tolist(),T_base_cam0=C0.T_base_camera.tolist()))
+  if images.db is not None:
+   scored[-1].update(image=None,image_archive=str((a.audit/'native_frame_index.sqlite').resolve()),image_member=r['image'])
   now = monotonic()
   if done == total or now >= next_progress:
    print(f'keyframe selection {done} / {total}', file=sys.stderr, flush=True)
    next_progress = now + 5
+ images.close()
  report=dict(stage='high_quality_candidate_selection_v3',selection_is_automatic_not_human_ground_truth=True,source_audit=str(a.audit.resolve()),holdout=c['holdout'],hands={})
  for side,hand in enumerate(['left','right']):
   if z[side] is None: report['hands'][hand]=dict(recorded=False); continue

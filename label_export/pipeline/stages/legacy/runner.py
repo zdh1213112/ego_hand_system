@@ -34,7 +34,8 @@ def main():
     if args.phase=='dense':
         cohort.prepare(g);fit_cohort.fit_group(g)
         call('contour',CODE/'preserve_visible_contours.py','--selection',opt/'selection/selection.json','--source',co/'bounded/final','--calibrated',co/'calibrated','--skeleton',opt/'skeleton/aligned_skeleton.npz','--output',co/'contour')
-        call('contour_export',CODE/'export.py','--context',opt/'context.json','--source',co/'contour/final')
+        if not case.config.get('review_media_on_demand'):
+            call('contour_export',CODE/'export.py','--context',opt/'context.json','--source',co/'contour/final')
     elif args.phase=='motion':
         out=motion/g/'final';out.mkdir(parents=True,exist_ok=True)
         keep=case.config.get('motion_keep',{})
@@ -42,7 +43,9 @@ def main():
         call('motion',CODE/'temporal_articulation.py','--source',co/'contour/final','--report',co/'contour/summary.json','--reference',co/'reference/final','--skeleton',opt/'skeleton/aligned_skeleton.npz','--calibrated',co/'calibrated','--output',out,'--hands',*case.hands,*keep_args)
         from temporal_articulation import write_report
         write_report(out,co/'contour/final',46,224,[[h,t] for h,ts in keep.items() for t in ts])
-        call('motion_export',CODE/'export.py','--context',opt/'context.json','--source',out,'--reuse-native-images-from',co/'contour/final/export/merged')
+        export_args = (['--skip-viewer'] if case.config.get('review_media_on_demand') else
+                       ['--reuse-native-images-from', co/'contour/final/export/merged'])
+        call('motion_export',CODE/'export.py','--context',opt/'context.json','--source',out,*export_args)
         for filename,value in case.config['wilor_observations'].items():
             if filename not in ('native_wilor.npz','fast_wilor.npz','extra_wilor.npz'):raise ValueError(filename)
             link=out.parent/filename;source=(case.project/value).resolve(strict=True)
