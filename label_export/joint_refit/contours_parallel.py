@@ -12,6 +12,8 @@ from pathlib import Path
 import cv2, numpy as np
 TOOLS = Path(__file__).resolve().parents[2] / 'label_export/pipeline/calibration'
 sys.path.insert(0, str(TOOLS / 'personal_hand_calibration'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
+import native_jpegs
 import image_constraints as ic  # noqa: E402  (sets up the calibration tool import paths)
 from context import load_context  # noqa: E402
 sys.path.insert(0, str(TOOLS / 'full_silhouette'))
@@ -69,6 +71,7 @@ def chunk(cam, syncs, a):
         xyz = (base - C.T_base_camera[:3, 3]) @ C.T_base_camera[:3, :3]; uv, _ = ic.project_points(C, xyz); return uv, xyz[:, 2]
 
     cap = cv2.VideoCapture(str(ds / 'cameras' / cam / 'video.mp4')); pos = -1; records, rejected = [], []
+    archive = native_jpegs.Writer(a.output,97) if getattr(a, 'index_contour_frames', False) else None
     for sync in syncs:
         fi = int(frames[sync][cam + '_frame_index'])
         if pos < fi <= pos + MAX_FORWARD:
@@ -92,7 +95,13 @@ def chunk(cam, syncs, a):
                                     local=os.environ.get('EGO_FAST_LOCAL_CONTOURS') == '1')
             if len(ids) < 25: rejected.append(dict(camera=cam, sync=sync, side=side, reason='insufficient_mesh_boundary')); continue
             stem = f'{cam}_{sync:06d}'
-            if not written: cv2.imwrite(str(a.output / 'images' / f'{stem}.jpg'), image, [cv2.IMWRITE_JPEG_QUALITY, 97]); written = True
+            if not written:
+                name = f'images/{stem}.jpg'
+                if archive is not None:
+                    archive.add(name, ds/'cameras'/cam/'video.mp4', fi)
+                elif not cv2.imwrite(str(a.output / name), image, [cv2.IMWRITE_JPEG_QUALITY, 97]):
+                    raise OSError(name)
+                written = True
             name = f'{stem}_{side}'
             if archive_masks:
                 mask_path = f'masks.npz#{name}'
@@ -107,7 +116,10 @@ def chunk(cam, syncs, a):
                                 T_base_camera=C.T_base_camera.tolist(), T_base_cam0=C0.T_base_camera.tolist()))
             if archive_masks:
                 records[-1]['packed_mask'] = pack_mask(obs['mask'])
-    cap.release(); return records, rejected
+    cap.release()
+    if archive is not None:
+        archive.close()
+    return records, rejected
 
 
 def main():
@@ -117,10 +129,15 @@ def main():
     ap.add_argument('--sample', type=Path, required=True, help='prepare_source.py output; only its frames are segmented')
     ap.add_argument('--output', type=Path, required=True)
     ap.add_argument('--workers', type=int, default=min(16, os.cpu_count() or 4))
+    ap.add_argument('--index-contour-frames', action='store_true')
     a = ap.parse_args()
     if a.output.exists(): raise FileExistsError(a.output)
     archive_masks = os.environ.get('EGO_FAST_CONTOUR_MASK_ARCHIVE') == '1'
-    (a.output / 'images').mkdir(parents=True)
+    a.output.mkdir(parents=True)
+    if a.index_contour_frames:
+        native_jpegs.initialize(a.output)
+    else:
+        (a.output / 'images').mkdir()
     if not archive_masks:
         (a.output / 'masks').mkdir()
     sample = load(a.sample)
@@ -146,7 +163,8 @@ def main():
                              'Shared hand components are rejected; no per-pixel occlusion model.', 'No inferred fingertip identities are used.',
                              'Only the calibration sample frames are segmented.'])
     (a.output / 'observations.json').write_text(json.dumps(data))
-    (a.output / 'data.js').write_text('window.CONTOUR_AUDIT=' + json.dumps(dict(report={}, records=records), separators=(',', ':')) + ';\n')
+    if not a.index_contour_frames:
+        (a.output / 'data.js').write_text('window.CONTOUR_AUDIT=' + json.dumps(dict(report={}, records=records), separators=(',', ':')) + ';\n')
     print('DONE', len(records), 'contours from', len(syncs), 'sampled syncs', flush=True)
 
 

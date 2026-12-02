@@ -92,7 +92,7 @@ def merge(frozen,root):
     summary.update(approved_for_training=False,fit_method='legacy',source_datasets=[str(root/'legacy'/g) for g in groups])
     write_json(pending/'summary.json',summary);pending.rename(out);return out
 
-def verify_loaders(root,repo, *, validation_manifest=None, full_export_check=False):
+def verify_loaders(root,repo, *, validation_manifest=None, full_export_check=False, write_geometry_report=False):
     import yaml
     from .fingerprint import digest
     defaults=yaml.safe_load((Path(__file__).resolve().parents[1]/'defaults.yaml').read_text())
@@ -106,7 +106,8 @@ def verify_loaders(root,repo, *, validation_manifest=None, full_export_check=Fal
     if not model_file.samefile(fitting_model) and digest(model_file) != digest(fitting_model):
         raise ValueError('训练读取器的 MANO_RIGHT.pkl 与标签生成模型不一致')
     extra = ['--validation-manifest', validation_manifest] if validation_manifest else []
-    checked = validation_manifest is not None or full_export_check
+    check_training_coverage = validation_manifest is not None or full_export_check
+    checked = check_training_coverage or write_geometry_report
     report = root/'geometry_check.json'
     for name,cmd in [('geometry',[repo/'scripts/check_wilor_training_dataset.py',root,'--mano-source',repo/'third_party/MANO','--mano-model-dir',repo/'models/mano','--device','cpu','--batch-size','128',*extra,*(['--report-json',report] if checked else [])]),('profile',[repo/'training/prepare_glove_dataset.py','--root',root,'--mano-path',training_model,'--validate-only',*extra])]:
         with (root/(name+'_check.log')).open('w') as stream:
@@ -146,7 +147,7 @@ def verify_loaders(root,repo, *, validation_manifest=None, full_export_check=Fal
             row=dataset[int(i)]
             if not torch.isfinite(torch.as_tensor(row['img'])).all():raise ValueError((split,i))
         counts[split]=dict(total=len(dataset),loaded=len(sample))
-    if checked and sum(row['loaded'] for row in counts.values())!=expected:
+    if check_training_coverage and sum(row['loaded'] for row in counts.values())!=expected:
         raise ValueError('Training loader count differs from geometry and MANO checks')
     write_json(root/'loader_check.json',counts)
 if __name__=='__main__':

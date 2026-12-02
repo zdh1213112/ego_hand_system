@@ -72,6 +72,8 @@ def export(group,out,*,single_observer=None,signed_reference=True,hands=("left",
     strict=('bbox','vertices','joints_3d','joints_2d','side','trans','K','mano','image_space','camera_model','distortion','pass_surface','isolated_pose','tip_relaxed','cuff_points_observed')
     if single_observer is None:
         for name in ('labels','labels_with_glove','images'):(out/name).mkdir(exist_ok=True)
+    from native_jpegs import ARCHIVE, Reader
+    archived = Reader(paired) if (paired/ARCHIVE).is_file() else None
     videos={};last={};n=image_n=0
     try:
         with ((out/'index.jsonl').open('w') if single_observer is None else open('/dev/null','w')) as records:
@@ -109,13 +111,18 @@ def export(group,out,*,single_observer=None,signed_reference=True,hands=("left",
                 if frame_selection is not None:
                     keep={s for s,(label,_,_) in qualified.items() if frame_selection.keep(t,c,s,label)}
                     image = str((paired/orig['image']).resolve()) if orig else (f'images/{image_n:06}.jpg' if keep else None)
+                    if orig and archived is not None:
+                        image = dict(archive=str((paired/ARCHIVE).resolve()),member=orig['image'])
                     for s,(label,_,_) in qualified.items():
                         frame_selection.record(t,c,s,frame,label,image)
                     qualified={s:v for s,v in qualified.items() if s in keep}
                     if not qualified:continue
                 im=out/'images'/f'{image_n:06}.jpg'
                 if orig:
-                    if not im.exists():im.symlink_to((paired/orig['image']).resolve())
+                    if archived is not None:
+                        im.write_bytes(archived.jpeg(orig['image']))
+                    elif not im.exists():
+                        im.symlink_to((paired/orig['image']).resolve())
                 else:
                     if c not in videos:
                         videos[c]=cv2.VideoCapture(str(native/f'cameras/camera{c}/video.mp4'),cv2.CAP_FFMPEG,[cv2.CAP_PROP_N_THREADS,1])
@@ -134,6 +141,8 @@ def export(group,out,*,single_observer=None,signed_reference=True,hands=("left",
                 image_n+=1
     finally:
         for cap in videos.values():cap.release()
+        if archived is not None:
+            archived.close()
     if frame_selection is not None:
         frame_selection.save(out)
     return dict(labels=n,images=image_n)

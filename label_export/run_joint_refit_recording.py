@@ -39,6 +39,7 @@ def main():
     ap.add_argument('--resume', action='store_true', help='reuse stages whose output already exists')
     ap.add_argument('--workers', type=int, default=min(16, os.cpu_count() or 4), help='CPU processes for video stages')
     ap.add_argument('--stop-after-dense-align', action='store_true', help='Return aligned observations to the internal seed caller')
+    ap.add_argument('--index-contour-frames', action='store_true')
     a = ap.parse_args()
     if a.preserve_visible_contours and not a.bounded_articulation:
         ap.error('preserve-visible-contours requires bounded-articulation')
@@ -113,7 +114,7 @@ def main():
     run('skeleton', TOOLS / 'nokov_skeleton_audit/analyze.py', '--context', a.output / 'context.json', '--output', a.output / 'skeleton')
     run('prepare', TOOLS / 'keyframe_calibration/prepare_source.py', '--context', a.output / 'context.json', '--output', a.output / 'source', '--sample-stride', a.sample_stride)
     # Contours only for the calibration sample (the frames keyframe selection can use), in parallel.
-    run('contours', CODE / 'contours_parallel.py', '--context', a.output / 'context.json', '--source', bridge, '--sample', a.output / 'source', '--output', a.output / 'contours', '--workers', a.workers)
+    run('contours', CODE / 'contours_parallel.py', '--context', a.output / 'context.json', '--source', bridge, '--sample', a.output / 'source', '--output', a.output / 'contours', '--workers', a.workers, *(['--index-contour-frames'] if a.index_contour_frames else []))
     run('select', TOOLS / 'keyframe_calibration/select_keyframes.py', '--context', a.output / 'context.json', '--audit', a.output / 'contours', '--source', a.output / 'source', '--output', a.output / 'selection')
     run('calibrate', TOOLS / 'keyframe_calibration/calibrate.py', '--context', a.output / 'context.json', '--source', a.output / 'source', '--selection', a.output / 'selection/selection.json', '--output', a.output / 'calibration')
     run('shape', TOOLS / 'full_silhouette/fit_shape.py', '--context', a.output / 'context.json', '--selection', a.output / 'selection/selection.json', '--source', a.output / 'calibration', '--output', a.output / 'shape')

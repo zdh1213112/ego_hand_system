@@ -28,8 +28,9 @@ def run(args, profile, resolve_sources):
         raise ValueError("sdk_and_optics does not accept --wilor-observations")
     from recordings.export_selection import options as selection_options
     export_options = selection_options(profile)
-    fit_options = {"parallel_hand_camera_fit", "compact_fit_candidates"}
-    for name in sorted(fit_options):
+    media_option = "review_media_on_demand"
+    optimization_options = {"parallel_hand_camera_fit", "compact_fit_candidates", media_option}
+    for name in sorted(optimization_options):
         enabled = profile.get(name, False)
         if type(enabled) is not bool:
             raise ValueError(f"{name} must be boolean")
@@ -37,7 +38,7 @@ def run(args, profile, resolve_sources):
             export_options[name] = True
     cfg = profile["label_pipeline"]
     if (
-        set(profile) - set(gate.OPTIONS) - set(wrist_stability.OPTIONS) - fit_options - {"export_frame_selection", "step12_stratified_check", mcp_auto_select.OPTION, "single_hand_pipeline", "mcp_out_mode", "sync_mode", "deterministic_contour", "fast_exact_pipeline", "fast_exact", "batched_window_fit", "batched_fit", "pose_prior", "prior_weight"} != {"schema_version", "label_pipeline"}
+        set(profile) - set(gate.OPTIONS) - set(wrist_stability.OPTIONS) - optimization_options - {"export_frame_selection", "step12_stratified_check", mcp_auto_select.OPTION, "single_hand_pipeline", "mcp_out_mode", "sync_mode", "deterministic_contour", "fast_exact_pipeline", "fast_exact", "batched_window_fit", "batched_fit", "pose_prior", "prior_weight"} != {"schema_version", "label_pipeline"}
         or ("deterministic_contour" in profile and type(profile["deterministic_contour"]) is not bool)
         or profile["schema_version"] != 1
         or not isinstance(cfg, dict)
@@ -101,6 +102,10 @@ def run(args, profile, resolve_sources):
         if not obs and not physical:
             for path in weights.values():
                 path.resolve(strict=True)
+    if full_fit and media_option not in profile and (args.resume or args.publish):
+        prior_settings = out / "settings.json"
+        if prior_settings.is_file() and json.loads(prior_settings.read_text()).get(media_option, False):
+            export_options[media_option] = True
     if export_options and not full_fit:
         raise ValueError("The requested export options require the signed v4 pipeline")
     window = {}
@@ -426,4 +431,7 @@ def run(args, profile, resolve_sources):
             print(f"[quality] manual_review_warning={str(warning).lower()}"
                   f"{' ' + reasons if reasons else ''} | {alert_path}", flush=True)
         print("[training labels]", result, flush=True)
-        print("[final video]", result / "review/camera0_full.mp4", flush=True)
+        if settings.get(media_option):
+            print("[review media on demand]", REPO / "label_export/render_review_media.py", out, flush=True)
+        else:
+            print("[final video]", result / "review/camera0_full.mp4", flush=True)

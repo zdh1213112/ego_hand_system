@@ -1,6 +1,7 @@
 """Read real camera pixels around measured NOKOV guides. Match identities before scoring the candidate."""
 
 import itertools, json
+from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 import cv2, numpy as np
 
@@ -54,7 +55,10 @@ def one_view(impath, guide, cfg):
     if np.min(np.linalg.norm(guide[:-1][valid[:-1]] - gp, axis=-1), initial=np.inf) < cfg["min_marker_distance_px"]:
         return None
     # Local image evidence for all named markers of this hand, independent of both predicted nail positions.
-    if isinstance(impath, tuple):
+    if isinstance(impath, dict):
+        from native_jpegs import archived_image
+        im = archived_image(Path(impath['archive']).parent,impath['member'],cv2.IMREAD_GRAYSCALE)
+    elif isinstance(impath, tuple):
         # Step 10 uses JPEG quality 95 for exposures without an upstream JPEG.
         video, frame = impath
         cap = cv2.VideoCapture(str(video), cv2.CAP_FFMPEG, [cv2.CAP_PROP_N_THREADS,1])

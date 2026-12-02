@@ -52,10 +52,11 @@ def board(native,cams,rt,frames,t,side,joints,markers,title,glove=None):
         cv2.putText(pad,f'cam{c} / {title} / sync {t}',(8,22),0,.55,(240,240,240),1,cv2.LINE_AA);tiles.append(pad)
     return np.vstack([np.hstack(tiles[:2]),np.hstack(tiles[2:])])
 
-def wrists(case,required=None):
+def wrists(case,required=None, *, boards_only=None):
     from observations import geometry
     from fit_pivot import TIPS
-    g=case.recording;review=case.root/'review';review.mkdir(exist_ok=True)
+    g=case.recording;review=boards_only or case.root/'review';review.mkdir(exist_ok=True)
+    draw_boards = boards_only is not None or not getattr(case, 'config', {}).get('review_media_on_demand')
     native,cams,rt,frames=geometry(g)
     results={}
     for s,h in case.indexed(case.hands):
@@ -81,11 +82,14 @@ def wrists(case,required=None):
                 if len(found)!=1:raise ValueError(f'{h} 指定腕部时刻缺测，须重选')
                 pick=found[0]
             choices={'reference':int(pick),'extended':int(cand[reach[cand].argmax()]),'flexed':int(cand[reach[cand].argmin()])}
-            for label,i in choices.items():
-                markers=np.where(valid[i,:,None],target[i],np.nan)
-                image=board(native,cams,rt,frames,int(tt[i]),s,j[i],markers,h+' '+label)
-                if not cv2.imwrite(str(review/f'{h}_{label}.jpg'),image):raise OSError(review)
+            if draw_boards:
+                for label,i in choices.items():
+                    markers=np.where(valid[i,:,None],target[i],np.nan)
+                    image=board(native,cams,rt,frames,int(tt[i]),s,j[i],markers,h+' '+label)
+                    if not cv2.imwrite(str(review/f'{h}_{label}.jpg'),image):raise OSError(review)
             results[h]=dict(sync=int(tt[pick]),target_file=str(path),sha256=sha(path),wrist_right_canonical_m=j[pick,0].tolist(),candidate_count=len(cand))
+    if boards_only is not None:
+        return results
     save(review/'wrist_targets.json',results)
     sign=review/'wrist_signoff.json'
     if not sign.exists() or json.loads(sign.read_text()).get('approved') is False:

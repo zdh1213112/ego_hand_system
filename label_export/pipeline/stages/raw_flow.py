@@ -34,6 +34,13 @@ def run_phase(program,case,*args):
         p=subprocess.run(cmd,stdout=f,stderr=subprocess.STDOUT)
     if p.returncode:raise RuntimeError(f'{name} 失败，详见 {f.name}')
 
+def contour_outputs(root, cfg):
+    contour = root/'legacy_stages/nokov_label_training_20261118'/cfg['id']/'contour'
+    if cfg.get('review_media_on_demand'):
+        return [contour/'summary.json', *[contour/'final'/f'{hand}_pilot.npz' for hand in present(cfg)]]
+    return [contour/'summary.json', contour/'final/export/merged/summary.json']
+
+
 def run(i,cfg,root):
     from .raw import run as prepare_native
     if i<=3:return prepare_native(i,cfg,root)
@@ -49,7 +56,7 @@ def run(i,cfg,root):
         window_args = {'sync_range': cfg['sync_range']} if 'sync_range' in cfg else {}
         execute(root,(EGO.parent/cfg['marker_placement']).resolve(),cfg.get('parameters',{}).get('sample_stride',params['sample_stride']), **window_args)
         phase('dense')
-        return [work/'nokov_label_training_20261118'/g/'contour/summary.json',work/'nokov_label_training_20261118'/g/'contour/final/export/merged/summary.json']
+        return contour_outputs(root, cfg)
     if i==5:
         phase('motion');return [work/'joint_motion_20261119'/g/'final/temporal_summary.json',work/'joint_motion_20261119/fast_clips.json']
     if i==6:
