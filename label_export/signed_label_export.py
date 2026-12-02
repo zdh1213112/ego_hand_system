@@ -28,7 +28,7 @@ def run(args, profile, resolve_sources):
         raise ValueError("sdk_and_optics does not accept --wilor-observations")
     cfg = profile["label_pipeline"]
     if (
-        set(profile) - set(gate.OPTIONS) - set(wrist_stability.OPTIONS) - {mcp_auto_select.OPTION, "single_hand_pipeline", "mcp_out_mode", "sync_mode", "deterministic_contour", "fast_exact_pipeline", "fast_exact", "batched_window_fit", "batched_fit", "pose_prior", "prior_weight"} != {"schema_version", "label_pipeline"}
+        set(profile) - set(gate.OPTIONS) - set(wrist_stability.OPTIONS) - {mcp_auto_select.OPTION, mcp_auto_select.POLICY_OPTION, "single_hand_pipeline", "mcp_out_mode", "sync_mode", "deterministic_contour", "fast_exact_pipeline", "fast_exact", "batched_window_fit", "batched_fit", "pose_prior", "prior_weight"} != {"schema_version", "label_pipeline"}
         or ("deterministic_contour" in profile and type(profile["deterministic_contour"]) is not bool)
         or profile["schema_version"] != 1
         or not isinstance(cfg, dict)
@@ -113,6 +113,7 @@ def run(args, profile, resolve_sources):
     if stability.get(wrist_stability.GEOMETRY_GUARD) and not full_fit:
         raise ValueError("wrist_reference_geometry_guard requires the unified v4 fitting pipeline")
     mcp_auto = actual["effective_parameters"][mcp_auto_select.OPTION]
+    mcp_policy = mcp_auto_select.policy_mode(actual["effective_parameters"])
     sync_mode = actual["effective_parameters"]["sync_mode"]
     if not full_fit and sync_mode != "imu_gyro":
         raise ValueError("Multimodal sync currently requires the native dual-hand pipeline")
@@ -379,7 +380,7 @@ def run(args, profile, resolve_sources):
 
             with report_activity("MCP 自动选档与质量复核", lambda: postfit_status(out)):
                 final, auto_proof = mcp_auto_select.coordinate(
-                    name, hands, Candidate(legacy, base_result), ranking, alternative)
+                    name, hands, Candidate(legacy, base_result), ranking, alternative, mode=mcp_policy)
                 mcp_auto_select.install(final, auto_proof, out)
             settings["mcp_auto_select"] = {
                 key: auto_proof[key] for key in ("final_mm", "replay_count", "manual_review_reasons")

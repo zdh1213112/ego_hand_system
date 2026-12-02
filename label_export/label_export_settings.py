@@ -117,6 +117,13 @@ def provenance(repo, cfg, name, hands, weights, observation, seed, placement, si
     # The production profile sets both switches. Older profiles omit them to replay their signed settings.
     recovery = wrist_stability.resolve(selection).get(wrist_stability.OPTION, False)
     auto = mcp_auto_select.enabled(selection)
+    auto_policy = mcp_auto_select.policy_mode(selection)
+    if auto_policy != mcp_auto_select.LEGACY:
+        if not auto:
+            raise ValueError(f"{mcp_auto_select.POLICY_OPTION} requires {mcp_auto_select.OPTION}")
+        params[mcp_auto_select.POLICY_OPTION] = auto_policy
+        delta[f"parameters.{mcp_auto_select.POLICY_OPTION}"] = {
+            "signed": mcp_auto_select.LEGACY, "effective": auto_policy}
     for key, value in ((wrist_stability.OPTION, recovery), (mcp_auto_select.OPTION, auto)):
         params[key] = value
         if value != effective[key]:
@@ -124,10 +131,10 @@ def provenance(repo, cfg, name, hands, weights, observation, seed, placement, si
     if auto:
         if not full_fit or mcp_mode != "fixed":
             raise ValueError("mcp_auto_select_on_alert requires unified v4 with fixed MCP mode")
-        standard = mcp_auto_select.default_amounts()
+        standard = mcp_auto_select.default_amounts(auto_policy)
         requested_mm = selection["parameters"].get("mcp_out_mm", {})
         if any(mm != standard[hand] for hand, mm in requested_mm.items()):
-            raise ValueError("mcp_auto_select_on_alert starts from the frozen general MCP defaults")
+            raise ValueError("MCP offsets conflict with the selected automatic policy defaults")
         params["mcp_out_mm"] = standard
     if mcp_mode != "fixed" or auto:
         if mcp_mode != "fixed":

@@ -187,3 +187,20 @@ def holdout(recording, side, old, new, policy):
     hand = ("left", "right")[side]
     common = exported_poses(old, side).keys() & exported_poses(new, side).keys()
     return bootstrap(held_points(old.root, recording, hand), held_points(new.root, recording, hand), common, policy)
+
+
+def pre_export_holdout(recording, side, old, new, policy):
+    hand = ("left", "right")[side]
+    split = Path("legacy_stages") / f"{recording}_soft35_20261119/calibration/{hand}_split.json"
+    from recordings.quality_alerts import read_json
+
+    try:
+        reserved = set(read_json(old.root / split)["optical_sync"])
+        challenger_reserved = set(read_json(new.root / split)["optical_sync"])
+    except FileNotFoundError:
+        return dict(status="missing_reserved_optical_syncs", safe=False)
+    if reserved != challenger_reserved:
+        raise ValueError("MCP candidates must share the same reserved optical syncs")
+    result = bootstrap(held_points(old.root, recording, hand),
+                       held_points(new.root, recording, hand), reserved, policy)
+    return dict(result, cohort="pre_export_optical_syncs")
