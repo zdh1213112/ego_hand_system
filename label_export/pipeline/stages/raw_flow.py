@@ -34,6 +34,13 @@ def run_phase(program,case,*args):
         p=subprocess.run(cmd,stdout=f,stderr=subprocess.STDOUT)
     if p.returncode:raise RuntimeError(f'{name} 失败，详见 {f.name}')
 
+def contour_outputs(root, cfg):
+    contour = root/'legacy_stages/nokov_label_training_20261118'/cfg['id']/'contour'
+    if cfg.get('review_media_on_demand'):
+        return [contour/'summary.json', *[contour/'final'/f'{hand}_pilot.npz' for hand in present(cfg)]]
+    return [contour/'summary.json', contour/'final/export/merged/summary.json']
+
+
 def run(i,cfg,root):
     from .raw import run as prepare_native
     if i<=3:return prepare_native(i,cfg,root)
@@ -46,9 +53,10 @@ def run(i,cfg,root):
             from .legacy.seed import execute
         import yaml
         params=yaml.safe_load((STAGE.parents[1]/'defaults.yaml').read_text())
-        execute(root,(EGO.parent/cfg['marker_placement']).resolve(),cfg.get('parameters',{}).get('sample_stride',params['sample_stride']))
+        window_args = {'sync_range': cfg['sync_range']} if 'sync_range' in cfg else {}
+        execute(root,(EGO.parent/cfg['marker_placement']).resolve(),cfg.get('parameters',{}).get('sample_stride',params['sample_stride']), **window_args)
         phase('dense')
-        return [work/'nokov_label_training_20261118'/g/'contour/summary.json',work/'nokov_label_training_20261118'/g/'contour/final/export/merged/summary.json']
+        return contour_outputs(root, cfg)
     if i==5:
         phase('motion');return [work/'joint_motion_20261119'/g/'final/temporal_summary.json',work/'joint_motion_20261119/fast_clips.json']
     if i==6:
@@ -92,15 +100,27 @@ def run(i,cfg,root):
     if i==10:
         run_phase('raw_export.py',case,'export')
         from .raw_release import fingerprint_export
-        return [root/'exposure_index.jsonl',root/'geometry_input'/g/'decisions/photo.csv',fingerprint_export(root)]
+        outputs = [root/'exposure_index.jsonl',root/'geometry_input'/g/'decisions/photo.csv',fingerprint_export(root)]
+        if cfg.get('export_frame_selection',{}).get('mode','off') != 'off':
+            outputs.extend(root/'records'/p for p in ('full_exposures.jsonl','full_pose_inputs.npz'))
+        return outputs
     if i==11:
         from .raw_release import assemble
         assemble(root,g);return [root/'splits.json',root/'summary.json']
     if i==12:
         from .merge_verified import verify_loaders
         from .raw_release import review
-        verify_loaders(root,EGO);review(root,g)
-        return [root/'loader_check.json',root/'review/dataset_targets.json']
+        if cfg.get('step12_stratified_check'):
+            from recordings.stratified_check import make_manifest
+            verify_loaders(root,EGO,validation_manifest=make_manifest(root))
+        else:
+            verify_loaders(root,EGO)
+        review(root,g)
+        outputs = [root/'loader_check.json',root/'review/dataset_targets.json']
+        if cfg.get('step12_stratified_check'):
+            outputs.extend(root/name for name in ('step12_deep_check.jsonl', 'step12_sampling.json',
+                                                  'geometry_check.json', 'dataset_profile.json'))
+        return outputs
 
 def publish(root):
     review=root/'review';sign_path=review/'dataset_signoff.json'

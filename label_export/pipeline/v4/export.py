@@ -58,7 +58,10 @@ def corrections(root, work, train, index, cfg):
         return {}, {}
     images = defaultdict(dict)
     for row in index:
-        images[row["sync_index"]][int(row["camera"][-1])] = root / row["image"]
+        camera = row["camera"]
+        source = row["image"] if isinstance(row["image"], dict) else root / row["image"] if row["image"] else (
+            root/f"native/processed/ego/normalized_multiview/cameras/{camera}/video.mp4", row["source_frame_index"])
+        images[row["sync_index"]][int(camera[-1])] = source
     cameras = root / "native/processed/ego/normalized_multiview/calibration"
     evidence = verify(track, proposal, cameras, images, cfg["optics"])
     np.savez_compressed(work / "pinky_evidence.npz", **evidence)
@@ -101,6 +104,22 @@ def update_label(label, fit, i, image_size, cfg):
         label["bbox"] = enclosing
 
 
+def render_video(root, dst, review, accepted, sync_range):
+    from recordings.preview import write_video
+    from render_wilor_training_dataset import _draw_sample
+
+    def draw(frame, item):
+        sample = np.load(dst / item["label"], allow_pickle=True).item()
+        _draw_sample(frame, sample, item)
+        return frame
+
+    native = root / "native/processed/ego/normalized_multiview"
+    with (native / "multiview_frames.csv").open() as f:
+        clock = list(csv.DictReader(f))
+    paths = {(r["sync_index"], 0, r["side"]): r for r in accepted if r["camera"] == "camera0"}
+    return write_video(native, review, clock, paths, draw_label=draw, sync_range=sync_range)
+
+
 def build(root, dst, final, cfg, alert_thresholds=None):
     case = setup(root / "records/raw_case.json")
     (dst / "labels").mkdir()
@@ -117,7 +136,14 @@ def build(root, dst, final, cfg, alert_thresholds=None):
     valid_sides = {s for s, _ in case.indexed(case.hands)}
     if any(r["side"] not in valid_sides for r in index):
         raise ValueError("Index contains an unrecorded physical side")
-    fit, selected = corrections(root, review, train, index, cfg) if "right" in case.hands else ({}, {})
+    selection = summary.get("export_frame_selection")
+    full = index
+    if selection:
+        from recordings.export_selection import full_rows, counts, save_final_poses
+        full = list(full_rows(root))
+        cut = load(root/"splits.json")["val_starts_at"][root.name]
+        train = [r for r in full if r["sync_index"] < cut]
+    fit, selected = corrections(root, review, train, full, cfg) if "right" in case.hands else ({}, {})
     from recordings.anatomy_audit import export_issues
     unsupported = export_issues(root, review, fit, selected)
     accepted, changed, removed = [], [], []
@@ -129,7 +155,7 @@ def build(root, dst, final, cfg, alert_thresholds=None):
         if os.environ.get("EGO_DETERMINISTIC_CONTOUR") == "1":
             # These provenance fields point back into this run. Preserve the
             # exact referenced files across relocation, as for image and label.
-            for field in ("source_image", "source_optimized_fit"):
+            for field in ("source_image", "source_image_archive", "source_optimized_fit"):
                 value = row.get(field)
                 if value and Path(value).is_absolute() and Path(value).is_relative_to(root):
                     row[field] = os.path.relpath(value, final)
@@ -196,26 +222,32 @@ def build(root, dst, final, cfg, alert_thresholds=None):
         rejected_count=summary["rejected_count"] + len(removed),
         approved_for_training=False,
     )
+    if selection:
+        save_final_poses(root, review, full, cut, unsupported, fit, selected)
+        eligible = (r for r in full if r["sync_index"] >= cut or (r["sync_index"],r["side"]) not in unsupported)
+        summary["export_frame_selection"] = counts(case.config["export_frame_selection"], eligible, accepted, case.hands)
     write_json(dst / "summary.json", summary)
-    verify_loaders(dst, REPO)
+    config = getattr(case, 'config', {})
+    deferred = config.get('review_media_on_demand', False)
+    if deferred:
+        source_review = load(root / "review/dataset_targets.json")
+        plan = "dataset_preview/media_inputs.json"
+        if (source_review.get("review_media") != "on_demand"
+                or source_review["review_image_sha256"].get(plan) != digest(root / "review" / plan)):
+            raise ValueError("Missing signed Step 12 media plan")
+    full_loader_check = bool(selection or config.get('step12_stratified_check'))
+    if full_loader_check or deferred:
+        from recordings.stratified_check import validate_index
+        validate_index(dst)
+        verify_loaders(dst, REPO, full_export_check=full_loader_check, write_geometry_report=deferred)
+    else:
+        verify_loaders(dst, REPO)
     profile = load(dst / "dataset_profile.json")
     profile["dataset_root"] = str(final)
     if "manifest" in profile["geometry_validation"]:
         profile["geometry_validation"]["manifest"] = str(final / "index.jsonl")
     write_json(dst / "dataset_profile.json", profile)
-    from recordings.preview import write_video
-    from render_wilor_training_dataset import _draw_sample
-
-    def draw(frame, item):
-        sample = np.load(dst / item["label"], allow_pickle=True).item()
-        _draw_sample(frame, sample, item)
-        return frame
-
-    native = root / "native/processed/ego/normalized_multiview"
-    with (native / "multiview_frames.csv").open() as f:
-        clock = list(csv.DictReader(f))
-    paths = {(r["sync_index"], 0, r["side"]): r for r in accepted if r["camera"] == "camera0"}
-    video = write_video(native, review, clock, paths, draw_label=draw)
+    video = None if deferred else render_video(root, dst, review, accepted, getattr(case, "config", {}).get("sync_range"))
     with (dst / "export_sha256.csv").open("w") as f:
         writer = csv.writer(f)
         for folder in ("images", "labels"):
@@ -232,8 +264,13 @@ def build(root, dst, final, cfg, alert_thresholds=None):
         "export_sha256.csv",
         "loader_check.json",
         "dataset_profile.json",
-        "review/camera0_full.mp4",
     ]
+    if not deferred:
+        files.append("review/camera0_full.mp4")
+    if full_loader_check or deferred:
+        files.append("geometry_check.json")
+    if selection:
+        files.append("review/full_pose_evidence.npz")
     if alert_thresholds is not None:
         from recordings.quality_alerts import collect
 
@@ -253,14 +290,22 @@ def build(root, dst, final, cfg, alert_thresholds=None):
         video=video,
         files={f: digest(dst / f) for f in files},
     )
+    if deferred:
+        proof["review_media"] = "on_demand"
     write_json(review / "dataset_targets.json", proof)
     write_json(
         review / "dataset_signoff.json", dict(approved=False, sha256=digest(review / "dataset_targets.json"))
     )
     removed_note = f"剔除训练样本 {proof['excluded_train_views']} 份"
-    (review / "DATASET_REVIEW.md").write_text(
-        f"# {root.name} v4 标签\n\n训练 {proof['train']} 份，验证 {proof['val']} 份。右小指修正 {len(changed)} 份，{removed_note}。视频从最终训练格式 NPY 绘制，覆盖相机 0 的原始时间轴。\n\n[整段视频](camera0_full.mp4) · [逐步校验](dataset_targets.json) · [训练读取检查](../loader_check.json)\n"
-    )
+    if deferred:
+        (review / "DATASET_REVIEW.md").write_text(
+            f"# {root.name} v4 标签\n\n训练 {proof['train']} 份，验证 {proof['val']} 份。{removed_note}。"
+            "\n\n使用 render_review_media.py 按需生成两支视频和复核叠图。\n\n"
+            "[逐步校验](dataset_targets.json) · [训练读取](../loader_check.json)\n")
+    else:
+        (review / "DATASET_REVIEW.md").write_text(
+            f"# {root.name} v4 标签\n\n训练 {proof['train']} 份，验证 {proof['val']} 份。右小指修正 {len(changed)} 份，{removed_note}。视频从最终训练格式 NPY 绘制，覆盖相机 0 的原始时间轴。\n\n[整段视频](camera0_full.mp4) · [逐步校验](dataset_targets.json) · [训练读取检查](../loader_check.json)\n"
+        )
     print(json.dumps({k: v for k, v in proof.items() if k != "files"}), flush=True)
 
 

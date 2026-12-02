@@ -24,6 +24,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     for name in ['dataset', 'alignment', 'aligned21', 'baseline', 'nokov', 'placement', 'output']:
         ap.add_argument('--' + name, type=Path, required=True)
+    ap.add_argument('--sync-range', nargs=2, type=int)
     ap.add_argument('--sample-stride', type=int, default=8)
     ap.add_argument('--joint-limit-weight', type=float, default=0.)
     ap.add_argument('--min-markers-per-finger', type=int, choices=range(5), default=0)
@@ -38,6 +39,7 @@ def main():
     ap.add_argument('--resume', action='store_true', help='reuse stages whose output already exists')
     ap.add_argument('--workers', type=int, default=min(16, os.cpu_count() or 4), help='CPU processes for video stages')
     ap.add_argument('--stop-after-dense-align', action='store_true', help='Return aligned observations to the internal seed caller')
+    ap.add_argument('--index-contour-frames', action='store_true')
     a = ap.parse_args()
     if a.preserve_visible_contours and not a.bounded_articulation:
         ap.error('preserve-visible-contours requires bounded-articulation')
@@ -57,13 +59,17 @@ def main():
     context = dict(dataset=str(a.dataset.resolve()), alignment=str(a.alignment.resolve()), aligned21=str(a.aligned21.resolve()),
                    baseline_fit=str(fit.resolve()), placement=str(a.placement.resolve()), holdout=[10 ** 9, 10 ** 9 + 1],
                    device=a.device)
+    if a.sync_range is not None:
+        context['sync_range'] = a.sync_range
     options = {k: v for k, v in dict(joint_limit_weight=a.joint_limit_weight,
                min_markers_per_finger=a.min_markers_per_finger, sdk_marker_gaps=a.sdk_marker_gaps,
                dorsal_ring_attachment=a.dorsal_ring_attachment, bounded_articulation=a.bounded_articulation,
                preserve_visible_contours=a.preserve_visible_contours, temporal_articulation=a.temporal_articulation).items() if v}
     context_path = a.output / 'context.json'
-    if a.resume and context_path.is_file() and json.loads(context_path.read_text()).get('fit_options', {}) != options:
-        ap.error('The requested fit options differ from those saved in this output. Use a new --output for the comparison.')
+    if a.resume and context_path.is_file():
+        saved = json.loads(context_path.read_text())
+        if saved.get('fit_options', {}) != options or saved.get('sync_range') != a.sync_range:
+            ap.error('The requested fit options or sync range differ from this output. Use a new --output.')
     if options:
         context['fit_options'] = options
     (a.output / 'context.json').write_text(json.dumps(context, indent=2) + '\n')
@@ -108,7 +114,7 @@ def main():
     run('skeleton', TOOLS / 'nokov_skeleton_audit/analyze.py', '--context', a.output / 'context.json', '--output', a.output / 'skeleton')
     run('prepare', TOOLS / 'keyframe_calibration/prepare_source.py', '--context', a.output / 'context.json', '--output', a.output / 'source', '--sample-stride', a.sample_stride)
     # Contours only for the calibration sample (the frames keyframe selection can use), in parallel.
-    run('contours', CODE / 'contours_parallel.py', '--context', a.output / 'context.json', '--source', bridge, '--sample', a.output / 'source', '--output', a.output / 'contours', '--workers', a.workers)
+    run('contours', CODE / 'contours_parallel.py', '--context', a.output / 'context.json', '--source', bridge, '--sample', a.output / 'source', '--output', a.output / 'contours', '--workers', a.workers, *(['--index-contour-frames'] if a.index_contour_frames else []))
     run('select', TOOLS / 'keyframe_calibration/select_keyframes.py', '--context', a.output / 'context.json', '--audit', a.output / 'contours', '--source', a.output / 'source', '--output', a.output / 'selection')
     run('calibrate', TOOLS / 'keyframe_calibration/calibrate.py', '--context', a.output / 'context.json', '--source', a.output / 'source', '--selection', a.output / 'selection/selection.json', '--output', a.output / 'calibration')
     run('shape', TOOLS / 'full_silhouette/fit_shape.py', '--context', a.output / 'context.json', '--selection', a.output / 'selection/selection.json', '--source', a.output / 'calibration', '--output', a.output / 'shape')

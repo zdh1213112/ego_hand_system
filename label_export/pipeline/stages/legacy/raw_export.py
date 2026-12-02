@@ -8,6 +8,8 @@ import subprocess
 import sys
 import numpy as np
 
+OPTICAL_TRACK_FIELDS = ('pair_indices', 'predicted24', 'marker_valid')
+
 def link(source,destination):
     source=Path(source).resolve(strict=True)
     destination.parent.mkdir(parents=True,exist_ok=True)
@@ -55,13 +57,19 @@ def bundle(case):
     paired=src/'paired_input'
     if not (paired/'summary.json').exists():
         staged=src/'.paired_partial'
-        for d in ('labels','images'):(staged/d).mkdir(parents=True,exist_ok=True)
-        write_dataset(group,staged,tracks=tracks,metadata={'fit_method':'legacy','approved_for_training':False})
+        share_images = case.config.get('review_media_on_demand', False)
+        for d in (('labels',) if share_images else ('labels','images')):
+            (staged/d).mkdir(parents=True,exist_ok=True)
+        if share_images and (staged/'native_frame_index.sqlite').is_symlink():
+            (staged/'native_frame_index.sqlite').unlink()
+        write_dataset(group,staged,tracks=tracks,metadata={'fit_method':'legacy','approved_for_training':False},
+                      share_images=share_images)
         staged.rename(paired)
     prepare(src,case.root,hands=case.hands)
     from inputs import COMPAT
     compat=COMPAT/group;compat.mkdir(parents=True,exist_ok=True)
-    for name in ('index.jsonl','images','labels','summary.json'):link(paired/name,compat/name)
+    image_source = 'native_frame_index.sqlite' if (paired/'native_frame_index.sqlite').is_file() else 'images'
+    for name in ('index.jsonl',image_source,'labels','summary.json'):link(paired/name,compat/name)
     link(case.root/'sequence.npz',compat/'sequence.npz')
     return src
 
@@ -75,7 +83,7 @@ def screen(case,src):
     with np.load(case.root/'sequence.npz') as seq:
         glove=seq['joints_2d_glove'];mano=seq['joints_2d_mano']
     def measured(track):
-        with np.load(track) as z:return {k:z[k] for k in ('pair_indices','predicted24','marker_valid')}
+        with np.load(track) as z:return {k:z[k] for k in OPTICAL_TRACK_FIELDS}
     for s,h in case.indexed(case.hands):
         base={k:measured(root/k/(h+'.npz')) for k in ('hard','soft')}
         assess.score_optical(g,h,base,cams,rt)
@@ -105,6 +113,9 @@ def screen(case,src):
     dump(dst/'pose_screen.json',decisions)
 
 def visibility(case,src):
+    from recordings.export_selection import FrameSelection, options
+    config = options(case.config).get('export_frame_selection')
+    selection = FrameSelection(config) if config else None
     # With one recorded hand the inter-hand occlusion test has no second target.
     # All per-hand geometry, visibility in frame and subsequent anatomy gates still apply.
     if len(case.hands) == 1:
@@ -117,7 +128,7 @@ def visibility(case,src):
             def record(t,c,s,label,cam,rt):
                 writer.writerow((t,c,s,'retain','no_other_recorded_hand'))
             export(src,case.root,single_observer=record,hands=case.hands)
-        summary=export(src,case.root,signed_reference=False,hands=case.hands)
+        summary=export(src,case.root,signed_reference=False,hands=case.hands,frame_selection=selection)
         copyfile(case.root/'index.jsonl',case.root/'exposure_index.jsonl')
         return summary
     compile_depth(case)
@@ -149,7 +160,7 @@ def visibility(case,src):
     recheck_visibility.audit(g,final=True)
     check_visible_cuff.audit(g)
     link(calibrate_glove_volume.DIR/'photo_decisions'/g/'decisions.csv',src/'decisions/photo.csv')
-    summary=export(src,case.root,signed_reference=False)
+    summary=export(src,case.root,signed_reference=False,frame_selection=selection)
     from shutil import copyfile
     copyfile(case.root/'index.jsonl',case.root/'exposure_index.jsonl')
     return summary

@@ -71,6 +71,8 @@ def main():
     p.add_argument('--workers', type=int, help='CPU workers for joint-refit image stages')
     p.add_argument('--dry-run', action='store_true', help='Validate inputs and print steps without writing or training')
     p.add_argument('--resume', action='store_true', help='Continue an interrupted run in --output; finished stages are skipped')
+    p.add_argument('--sync-range', metavar='START:END', help='Fit/export original sync IDs START inclusive to END exclusive; preparation uses the full recording')
+    p.add_argument('--preparation-source', type=Path, help='Reuse steps 1–3 from this completed preparation in window mode')
     a = p.parse_args()
     try:
         if a.optimization_config:
@@ -78,6 +80,8 @@ def main():
             if isinstance(config, dict) and 'label_pipeline' in config:
                 from signed_label_export import run
                 return run(a, config, resolve_sources)
+        if a.sync_range is not None or a.preparation_source is not None:
+            raise ValueError('--sync-range and --preparation-source require a signed export profile')
         if a.wilor_observations or a.publish:
             raise ValueError('--wilor-observations and --publish require the signed label pipeline configuration')
         if a.workers is None: a.workers=min(16, os.cpu_count() or 4)

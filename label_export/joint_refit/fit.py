@@ -38,6 +38,7 @@ def main():
     ap.add_argument('--skeleton', type=Path, default=None, help='aligned_skeleton.npz; enables the Finger0 root anchor')
     ap.add_argument('--root-offset', choices=['free', 'zero'], default='free', help='free: calibrate one shared palm-local offset Finger0-MANO wrist; zero: MANO wrist joint = Finger0')
     ap.add_argument('--root-weight', type=float, default=3.); ap.add_argument('--wrist-marker-weight', type=float, default=.2)
+    ap.add_argument('--cache-mask-inputs', action='store_true', help='Reuse static view targets and camera tensors across silhouette batches')
     finger_prior.add_arguments(ap)
     finger_centre.add_arguments(ap)
     ap.add_argument('--mcp-spacing-weight', type=float, default=0., help='0=off. Pull the rest-pose MANO MCP spacing (index-middle, middle-ring, ring-pinky) toward the median spacing of the Finger*1 knuckle markers; only betas move it')
@@ -56,7 +57,7 @@ def main():
     scans = np.asarray(raw['hands_coeffs']) @ np.asarray(raw['hands_components'])  # centred axis-angle poses of the MANO scans
     pose_precision = to(np.linalg.inv(np.cov(scans.T) + a.pose_floor ** 2 * np.eye(45)))
     a.output.mkdir(parents=True, exist_ok=True)
-    report = dict(strategy='joint_refit_v4' if a.skeleton else 'joint_refit_v1', approved_for_training=False, source=str(a.source.resolve()), args={k: str(v) for k, v in vars(a).items()}, hands={})
+    report = dict(strategy='joint_refit_v4' if a.skeleton else 'joint_refit_v1', approved_for_training=False, source=str(a.source.resolve()), args={k: str(v) for k, v in vars(a).items() if k != 'cache_mask_inputs' or v}, hands={})
     for hand in a.hands:
         side = ['left', 'right'].index(hand); start = time.monotonic()
         z = np.load(a.source / f'{hand}_pilot.npz'); pairs = z['pair_indices']; n = len(pairs); lookup = {int(f): i for i, f in enumerate(pairs)}
@@ -68,7 +69,8 @@ def main():
         multi = sorted({r['sync'] for r in train_rec if sum(q['sync'] == r['sync'] for q in train_rec) >= 2})[1::3]
         held_rec = [max((r for r in train_rec if r['sync'] == f), key=lambda r: r['camera']) for f in multi]
         train_rec = [r for r in train_rec if not any(r is h for h in held_rec)]
-        mk = lambda rs: FullMaskBatch(rs, lookup, z['joints'], z['vertices'], z['faces'], side, a.resolution)
+        prepared_views = {} if a.cache_mask_inputs else None
+        mk = lambda rs: FullMaskBatch(rs, lookup, z['joints'], z['vertices'], z['faces'], side, a.resolution, prepared_views=prepared_views)
         bt, bv, bh, ball = mk(train_rec), mk(val_rec), mk(held_rec), mk(records)
         ct_train = ct_check = None
         if a.centre_weight:

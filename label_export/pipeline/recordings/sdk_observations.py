@@ -44,8 +44,16 @@ def main():
     a=ap.parse_args()
     if a.output.exists():raise FileExistsError(a.output)
     c=load_context(a.context);alignment=json.loads(c['alignment'].read_text());nokov=Path(alignment['source_nokov']);assets=json.loads((nokov/'asset_descriptions.json').read_text());metadata=json.loads((nokov/'capture_metadata.json').read_text())
+    with (c['dataset']/'multiview_frames.csv').open() as f:sync=list(csv.DictReader(f))
+    ego_times=np.array([int(r['camera0_timestamp_ns']) for r in sync],np.int64);seed=json.loads(Path(alignment['seed_alignment']).read_text());m=seed['time_mapping'];target=m['nokov_origin_timestamp_raw']+((ego_times-m['ego_origin_timestamp_ns'])*1e-9*m.get('a',1)+m['b_s'])/m['nokov_seconds_per_timestamp_unit']
+    active = slice(*c['sync_range']) if 'sync_range' in c else slice(None)
+    target = target[active]
     with (nokov/'nokov_frames.csv').open(encoding='utf-8-sig') as f:frames=list(csv.DictReader(f))
-    times=np.array([int(r['device_timestamp_raw']) for r in frames],dtype=np.float64);lookup={int(t):i for i,t in enumerate(times)}
+    times=np.array([int(r['device_timestamp_raw']) for r in frames],dtype=np.float64)
+    if 'sync_range' in c:
+        # Bracket each requested timestamp for the existing interpolation and 50-tick validity rule.
+        times = times[(times >= target.min()-50) & (times <= target.max()+50)]
+    lookup={int(t):i for i,t in enumerate(times)}
     if not np.all(np.diff(times)>0):raise ValueError('NOKOV timestamps not strictly increasing')
     xyz=np.full((2,len(times),26,3),np.nan);quat=np.full((2,len(times),26,4),np.nan);parents=[];names=[]
     skeleton_name = {}
@@ -62,7 +70,9 @@ def main():
         for row in csv.DictReader(f):
             side = next((k for k, v in skeleton_name.items() if v == row['skeleton_name']), None)
             if side is None or row['valid_numeric'] != '1': continue
-            i=lookup[int(row['device_timestamp_raw'])];j=int(row['segment_id'])-1
+            i=lookup.get(int(row['device_timestamp_raw']))
+            if i is None:continue
+            j=int(row['segment_id'])-1
             xyz[side,i,j]=[float(row[k])*1e-3 for k in ['x_mm','y_mm','z_mm']]
             quat[side,i,j]=[float(row[k]) for k in ['qx','qy','qz','qw']]
     invalid=~valid_rotations(quat)
@@ -71,7 +81,8 @@ def main():
     with (nokov/'nokov_markers.csv').open(encoding='utf-8-sig') as f:
         for row in csv.DictReader(f):
             side = 0 if row['markerset_name'].startswith('left_hand') else 1 if row['markerset_name'].startswith('right_hand') else None
-            if side is not None and row['valid'] == '1':markers[side,lookup[int(row['device_timestamp_raw'])],int(row['marker_index'])]=[float(row[k])*1e-3 for k in ['x_mm','y_mm','z_mm']]
+            i = lookup.get(int(row['device_timestamp_raw']))
+            if i is not None and side is not None and row['valid'] == '1':markers[side,i,int(row['marker_index'])]=[float(row[k])*1e-3 for k in ['x_mm','y_mm','z_mm']]
     # Names are only provisional correspondence candidates, not anatomical truth.
     select=np.array([0]+[2+5*k+i for k in range(5) for i in range(4)])
     selected_markers=np.array([0]+list(range(4,24)))
@@ -102,8 +113,6 @@ def main():
                               'root_to_wrist_marker_mm':summary(root),'provisional_21_to_marker21_mm':summary(error),
                               'provisional_point_error_mm':[dict(segment=names[side][int(j)],**summary(error[:,k])) for k,j in enumerate(select)],
                               'bones':perbone}
-    with (c['dataset']/'multiview_frames.csv').open() as f:sync=list(csv.DictReader(f))
-    ego_times=np.array([int(r['camera0_timestamp_ns']) for r in sync],np.int64);seed=json.loads(Path(alignment['seed_alignment']).read_text());m=seed['time_mapping'];target=m['nokov_origin_timestamp_raw']+((ego_times-m['ego_origin_timestamp_ns'])*1e-9*m.get('a',1)+m['b_s'])/m['nokov_seconds_per_timestamp_unit']
     rt,head,q=load_rigid(nokov/'nokov_rigid_bodies.csv');head,valid=interpolate_points(rt,head,target);inside=valid&(target>=rt[0])&(target<=rt[-1]);rot=np.full((len(target),3,3),np.nan);rot[inside]=Slerp(rt,Rotation.from_quat(q))(target[inside]).as_matrix();T=np.asarray(alignment['T_cam0_head'])
     projected=[];qs=[]
     for side in range(2):
@@ -114,6 +123,13 @@ def main():
         for j in range(26):values[:,j]=sample_rotations(times,quat[side,:,j],target,inside)
         report['hands'][('left','right')[side]]['valid_aligned_quaternions']=int(np.isfinite(values).all(-1).sum())
         qs.append(values)
+    if 'sync_range' in c:
+        def global_slots(values):
+            compact = np.asarray(values)
+            full = np.full((2, len(ego_times), *compact.shape[2:]), np.nan, dtype=compact.dtype)
+            full[:, active] = compact
+            return full
+        projected, qs = global_slots(projected), global_slots(qs)
     marker_cam0,_=raw24_context(c)
     a.output.mkdir(parents=True)
     np.savez_compressed(a.output/'aligned_skeleton.npz',positions_cam0_m=np.asarray(projected),sdk_quaternions_xyzw=np.asarray(qs),marker24_cam0_m=marker_cam0,reference_timestamp_ns=ego_times,names=np.asarray(names),parents=np.asarray(parents),provisional21_indices=select,geometry_space='physical_camera0',alignment_unchanged=True)

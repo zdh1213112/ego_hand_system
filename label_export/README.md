@@ -54,6 +54,8 @@ NOKOV 端提供刚体、骨架、marker 及手套描述。程序从 24 点手套
 
 ## 当前 v2 生产默认与验证范围
 
+- 双手窗口可在优化配置中显式设置 `fast_exact_pipeline=true` 和 `fast_exact.contour_mask_archive=true`。该开关默认关闭。开启时第 4 步用 `contours/masks.npz` 保存原分辨率二值掩码，选帧直接读取归档，并按图像并行计算质量指标。
+- 双手窗口可显式设置 `fast_exact_pipeline=true` 和 `fast_exact.dense_mask_inputs=true`，让第 4 步稠密求解里的二次拟合复用同一视图的静态掩码目标和相机标定张量。该开关默认关闭。
 - 确定性轮廓和已签收的无损提速默认开启。标签拟合使用 SDK 骨链、NOKOV 标记点和实拍亮斑，保留静态姿态先验，动态 WiLoR 权重读取为零。
 - `auto_fallback` 先做陀螺仪同步，达到 `strong` 即采用，否则由加速度和四机亮斑复核。多段录制中两种同步口径相差约 8 ms，绝对时序精度仍缺独立物理时钟验证。
 - 单手和双手共用 v4，每只手分别拟合、导出和检查。质量报警列出具体手别和指标，供签收时复核。
@@ -84,3 +86,31 @@ NOKOV 端提供刚体、骨架、marker 及手套描述。程序从 24 点手套
 | 原始录制、同步、标定和 MANO 标签原理 | [EGO 与 NOKOV 原生流程](../docs/EGO_NOKOV_NATIVE_LABEL_PIPELINE_zh.md) |
 | 分阶段运行、完整导出与签收 | [管线操作说明](pipeline/README.md) |
 | 历史签收数据与回归范围 | [回归验证记录](pipeline/VERIFY.md) |
+
+### 用原片短窗口验证导出
+
+签收版 SDK + 光学流程接受 `--sync-range START:END`。例如 `--sync-range 449:1349` 处理原始同步帧 449 至 1348。省略参数时处理整段。同步编号、相机曝光时间、标定采样步长和时间块都沿用原录制。
+
+第 1–3 步使用完整原片。已有同一录制的导出时，可加 `--preparation-source /path/to/previous-export`，将 `--output` 指向新目录。入口核对原片指纹、同步方式、准备程序和三步回执，复用转换、对时与标定结果。拟合、选档、划分和 v4 校验均在新窗口上进行。保留缓存来源目录，以便复用其中的视频与标定文件。
+
+窗口中的标签按原始 `sync_index` 标识。内部 `sequence.npz` 保留可用原始同步编号直接索引的时间轴，`sync_count` 是源录制的同步帧数。窗口外的 `pose_valid` 均为假。统计窗口规模用 `settings.json` 的 `sync_range`，统计实际导出的曝光用最终 `index.jsonl`。
+
+### 导出抽帧与第 12 步分层抽查
+
+签收版 v4 的优化 JSON 接受两个独立选项。省略两项时使用原来的全帧导出和第 12 步深查。
+
+- `"export_frame_selection": {"mode":"stride","stride":3}` 按原始同步帧号取 3 的倍数。也可以指定 `{"mode":"motion","threshold_px":5}`。每个机位和物理手分别追踪原图中 21 个 MANO 关节，只要任一关节相对上一次保留曝光移动至少 5 像素，就保留这次曝光。每条轨迹断档后的第一次曝光也会保留。`{"mode":"off"}` 关闭抽帧。
+- `"step12_stratified_check":true` 在训练和验证中分别按时间每 10 个有效同步帧抽取 1 个，并加入异常帧与原始轨迹缺口两端的可用帧。同一同步帧所有已导出的双手和机位进入同一份 `step12_deep_check.jsonl`。索引、帧关联、文件数、时间划分始终全查。启用开关时，v4 逐份执行几何、MANO 及训练读取检查，记录实际校验数。
+- 在签收版 v4 配置中设置 `"review_media_on_demand": true`，可按需生成复核媒体，默认关闭。第 6、12 步继续生成像素审计和几何证据，最终 v4 保留全量几何与 MANO 复算，并完成报警与选档。仅开启此选项时，真实训练读取沿用原有抽样。轮廓标定及 motion 阶段只保存原片路径、帧号、JPEG 质量和曝光名的小型 SQLite 索引。选帧和几何读图按需从原片取帧，在内存按原质量编码和解码。最终训练图直接保存对应的 JPEG 字节。第 4 步拟合轨迹直接传给随后阶段。运行 `python label_export/render_review_media.py <导出目录>` 可生成 `optimized/review/on_demand/`，内含三支复核视频、腕点与最终图板、四机叠图、最终 HTML viewer 及文件 SHA 清单。逐字节复现 MP4 需使用与导出相同的 FFmpeg 和 libx264。续跑省略该选项时沿用原导出的模式。
+
+切分点来自抽帧前的有效同步帧。v4 小指修正使用全帧训练姿态和原曝光图像，报警、解剖审计与自动选档使用全帧证据。`summary.json` 的 `export_frame_selection.by_hand_camera` 记录通过质量筛选后各手、各机位的保留数和删除数。
+
+需要在第 6 步签收前查看腕点时，可运行 `python label_export/render_review_media.py --wrist <fitting/legacy/录制名> <新的复核目录>`。关键帧复核沿用 `python label_export/pipeline/calibration/keyframe_calibration/build_gallery.py --selection <原始 selection.json> --output <新的复核目录>`。
+
+若要查看第 4 步被略过的 contour 拟合，请运行 `python label_export/joint_refit/export.py --context <optimized_stride4/context.json> --source <contour/final> --review-output <新的复核目录>`。第 5 步 motion 的旧版浏览器可运行 `python label_export/pipeline/calibration/marker_placement/build_label_viewer.py --dataset <motion/final/export/merged> --output <新的复核目录> --standalone`，该命令通过帧号索引在指定复核目录重建 JPEG。
+
+### 第 7、8 步并行拟合和候选轨迹
+
+在签收版 v4 配置中设置 `"parallel_hand_camera_fit": true`，可并行拟合左右手的腕带、解剖与掌指关节。第 7 步采用物理观测时，各机位分别解码和检测亮斑，按相机编号合并。空闲显存至少达到显卡容量的一半且不低于 4 GiB 时，双手 GPU 拟合可以同时启动。其余情况下沿用单进程 GPU 拟合，机位观测仍可并行。省略选项时串行执行。
+
+设置 `"compact_fit_candidates": true`，可免压缩写入中间的腕带、解剖和掌指候选轨迹，并在最后一次使用后清理。第 9 步光学检查和最终导出仍可读取各自所需的轨迹字段。此选项默认关闭。

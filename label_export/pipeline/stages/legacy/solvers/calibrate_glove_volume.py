@@ -55,6 +55,11 @@ def color_mask(im,palm_pixels):
     return ok
 
 def calibrate(g):
+    from native_jpegs import Reader
+    with Reader(COMPAT/g) as images:
+        return calibrate_images(g, images)
+
+def calibrate_images(g, images):
     _,cams,rt,frames=geometry(g)
     ref=read(COMPAT/g/'summary.json')
     reviews=defaultdict(dict)
@@ -97,7 +102,7 @@ def calibrate(g):
                 mids=np.rint(project_rays((probes@rr+tt)@rot.T+off,cal)[0]).astype(int)
                 lo=np.maximum(np.floor(np.vstack((pix,mids)).min(0)).astype(int)-12,0);hi=np.minimum(np.ceil(np.vstack((pix,mids)).max(0)).astype(int)+13,cal.image_size)
                 # The real raw JPEG here has the same source clock and native dimensions as the video.
-                img=cv2.imread(str(COMPAT/g/hand['image']))
+                img=images.image(hand['image'])
                 if img is None:raise OSError(hand['image'])
                 region=img[lo[1]:hi[1],lo[0]:hi[0]]
                 mask=color_mask(region,mids-lo)

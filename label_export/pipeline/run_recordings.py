@@ -63,11 +63,11 @@ def _stage(i,cfg,root):
             files=unified_stage(i,cfg,root)
         elif i==4:
             from recordings.seed import execute
-            from stages.raw_flow import case_file,run_phase
+            from stages.raw_flow import case_file,run_phase,contour_outputs
+            case = case_file(cfg,root)
             execute(root,Path(cfg['marker_placement']))
-            run_phase('runner.py',case_file(cfg,root),'dense')
-            contour=root/'legacy_stages/nokov_label_training_20261118'/cfg['id']/'contour'
-            files=[contour/'summary.json',contour/'final/export/merged/summary.json']
+            run_phase('runner.py',case,'dense')
+            files=contour_outputs(root,cfg)
         else:
             files=raw_stage(i,cfg,root)
         if verified is not None:files.append(verified)

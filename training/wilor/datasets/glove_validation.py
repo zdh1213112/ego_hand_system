@@ -141,6 +141,7 @@ def replay_mano_labels(
     model_by_side: dict[str, str],
     reconstruction_tolerance_m: float = 1e-5,
     projection_tolerance_px: float = 1e-3,
+    validation_manifest: Path | None = None,
 ) -> dict[str, Any]:
     """Replay labels using the model explicitly declared for each physical side."""
     dataset_root = Path(root).expanduser().resolve()
@@ -150,7 +151,7 @@ def replay_mano_labels(
         else resolved_model_path
     )
     native = manifest_camera_model(dataset_root / "index.jsonl") == "physical_kb"
-    rows = GloveDataset(dataset_root / "index.jsonl", camera_model="physical_kb" if native else "physical_perspective").rows
+    rows = GloveDataset(validation_manifest or dataset_root / "index.jsonl", camera_model="physical_kb" if native else "physical_perspective").rows
     grouped: dict[int, list[tuple[int, Path]]] = {0: [], 1: []}
     field_errors: list[str] = []
     for index, row in enumerate(rows):
@@ -274,11 +275,14 @@ def build_dataset_profile(
     mano_path: str | Path,
     projection_tolerance_px: float = 1e-3,
     mano_reconstruction_tolerance_m: float = 1e-5,
+    validation_manifest: Path | None = None,
 ) -> dict[str, Any]:
     """Validate a dataset and write the sole source of supervision availability."""
     dataset_root = Path(root).expanduser().resolve()
+    if validation_manifest is not None and Path(validation_manifest).resolve().parent != dataset_root:
+        raise ValueError("Validation manifest must belong to the requested dataset")
     geometry = validate_manifest(
-        dataset_root / "index.jsonl",
+        validation_manifest or dataset_root / "index.jsonl",
         projection_tolerance_px=projection_tolerance_px,
     )
     summary_path = dataset_root / "summary.json"
@@ -340,6 +344,7 @@ def build_dataset_profile(
         mano_replay = replay_mano_labels(
             dataset_root, mano_model_dir, model_by_side,
             reconstruction_tolerance_m=mano_reconstruction_tolerance_m,
+            validation_manifest=validation_manifest,
             projection_tolerance_px=projection_tolerance_px,
         )
     else:
@@ -413,6 +418,9 @@ def build_dataset_profile(
         "mano_assets": assets,
         "supervision": supervision,
     }
+    if validation_manifest is not None:
+        profile["validation_scope"] = dict(mode="step12_sample", manifest=Path(validation_manifest).name,
+                                           sha256=sha256_file(validation_manifest), total=summary["sample_count"])
     (dataset_root / "dataset_profile.json").write_text(
         json.dumps(profile, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",

@@ -14,13 +14,11 @@ import torch
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT / 'output/dependencies/nvdiffrast_runtime'))
 import nvdiffrast.torch as dr
+from contour_masks import read_mask
 
 
 def load_hand_mask(path):
-    rgba = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
-    if rgba is None:
-        raise FileNotFoundError(path)
-    mask = (rgba[:, :, 3] > 0).astype(np.uint8)
+    mask = read_mask(path)
     # White-glove color segmentation leaves black marker/seam speckles as holes.
     # Fill only enclosed <=64-pixel, <=16px-wide holes. Large pinch holes and all
     # gaps connected to the image exterior are preserved.
@@ -32,21 +30,27 @@ def load_hand_mask(path):
     return mask
 
 
-def project_native(vertices, records, side):
-    device, dtype = vertices.device, vertices.dtype
+def camera_parameters(records, side, device, dtype):
     to = lambda x: torch.as_tensor(np.asarray(x), dtype=dtype, device=device)
     t0 = to([r['T_base_cam0'] for r in records])
     tc = to([r['T_base_camera'] for r in records])
     mirror = to([-1 if side == 0 else 1, 1, 1])
+    d = to([np.asarray(r['D']).reshape(4) for r in records])
+    k = to([r['K'] for r in records])
+    return t0, tc, mirror, d, k
+
+
+def project_native(vertices, records, side, parameters=None):
+    if parameters is None:
+        parameters = camera_parameters(records, side, vertices.device, vertices.dtype)
+    t0, tc, mirror, d, k = parameters
     base = torch.einsum('bvi,bji->bvj', vertices * mirror, t0[:, :3, :3]) + t0[:, None, :3, 3]
     camera = torch.einsum('bvi,bij->bvj', base - tc[:, None, :3, 3], tc[:, :3, :3])
     xy = camera[..., :2] / camera[..., 2:].clamp_min(1e-5)
     radius = xy.norm(dim=-1).clamp_min(1e-9)
     theta = torch.atan(radius)
-    d = to([np.asarray(r['D']).reshape(4) for r in records])
     td = theta * (1 + d[:, 0, None] * theta**2 + d[:, 1, None] * theta**4
                   + d[:, 2, None] * theta**6 + d[:, 3, None] * theta**8)
-    k = to([r['K'] for r in records])
     uv = xy * (td / radius)[..., None]
     uv = uv * torch.stack([k[:, 0, 0], k[:, 1, 1]], -1)[:, None] + k[:, None, :2, 2]
     return uv, camera[..., 2]
@@ -70,43 +74,59 @@ def raster_mask(context, uv, depth, faces, boxes, resolution):
     return alpha[..., 0].flip(1)
 
 
+def prepare_view(r, i, source_joints, source_vertices, side, resolution, device):
+    joints, _ = project_native(torch.as_tensor(source_joints[i:i+1], dtype=torch.float64, device=device), [r], side)
+    vertices, _ = project_native(torch.as_tensor(source_vertices[i:i+1], dtype=torch.float64, device=device), [r], side)
+    j, v = joints[0].cpu().numpy(), vertices[0].cpu().numpy()
+    axis = j[[5, 9, 13, 17]].mean(0) - j[0]
+    axis /= max(np.linalg.norm(axis), 1e-9)
+    mask = load_hand_mask(r['mask']).astype(np.float32)
+    ys, xs = np.nonzero(mask)
+    distal = (np.c_[xs, ys] - j[0]) @ axis > 8
+    points = np.r_[np.c_[xs[distal], ys[distal]], v]
+    low, high = points.min(0) - 45, points.max(0) + 45
+    size = float(max(high-low))
+    low = (low+high)/2-size/2
+    box = np.r_[low, size]
+    row, col = np.mgrid[:resolution, :resolution].astype(np.float32)
+    x, y = low[0]+(col+.5)*size/resolution-.5, low[1]+(row+.5)*size/resolution-.5
+    target = cv2.remap(mask, x.astype(np.float32), y.astype(np.float32), cv2.INTER_LINEAR,
+                       borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+    # Exclude cuff/forearm and the artificial wrist cut; retain all distal hand pixels.
+    domain = (((x-j[0, 0])*axis[0]+(y-j[0, 1])*axis[1]) > 8).astype(np.float32)
+    domain *= (x >= 0) & (x < mask.shape[1]-1) & (y >= 0) & (y < mask.shape[0]-1)
+    binary = (target >= .5).astype(np.uint8)
+    outside = cv2.distanceTransform(1-binary, cv2.DIST_L2, 5)*size/resolution
+    inside = cv2.distanceTransform(binary, cv2.DIST_L2, 5)*size/resolution
+    return box, target, domain, outside, inside
+
+
 class FullMaskBatch:
-    def __init__(self, records, lookup, source_joints, source_vertices, faces, side, resolution=256, device='cuda'):
+    def __init__(self, records, lookup, source_joints, source_vertices, faces, side, resolution=256, device='cuda', *, prepared_views=None):
         self.records, self.side, self.resolution = records, side, resolution
         self.device = device
+        self.cached_parameters = {} if prepared_views is not None else None
         self.frame = torch.tensor([lookup[r['sync']] for r in records], device=device)
         self.faces = torch.as_tensor(faces.astype(np.int32), device=device).contiguous()
         self.context = dr.RasterizeCudaContext(device=device)
         self.boxes, targets, domains, outside, inside = [], [], [], [], []
         counts = {sync: sum(r['sync'] == sync for r in records) for sync in {r['sync'] for r in records}}
         for r in records:
-            i = lookup[r['sync']]
-            joints, _ = project_native(torch.as_tensor(source_joints[i:i+1], dtype=torch.float64, device=device), [r], side)
-            vertices, _ = project_native(torch.as_tensor(source_vertices[i:i+1], dtype=torch.float64, device=device), [r], side)
-            j, v = joints[0].cpu().numpy(), vertices[0].cpu().numpy()
-            axis = j[[5, 9, 13, 17]].mean(0) - j[0]
-            axis /= max(np.linalg.norm(axis), 1e-9)
-            mask = load_hand_mask(r['mask']).astype(np.float32)
-            ys, xs = np.nonzero(mask)
-            distal = (np.c_[xs, ys] - j[0]) @ axis > 8
-            points = np.r_[np.c_[xs[distal], ys[distal]], v]
-            low, high = points.min(0) - 45, points.max(0) + 45
-            size = float(max(high-low))
-            low = (low+high)/2-size/2
-            box = np.r_[low, size]
+            # All four batches use the identical record objects and initial hand geometry.
+            # Every train/validation/held record appears once more in the all-views batch.
+            key = id(r)
+            if prepared_views is not None and key in prepared_views:
+                view = prepared_views.pop(key)
+            else:
+                view = prepare_view(r, lookup[r['sync']], source_joints, source_vertices, side, resolution, device)
+                if prepared_views is not None:
+                    prepared_views[key] = view
+            box, target, domain, outer_distance, inner_distance = view
             self.boxes.append(box)
-            row, col = np.mgrid[:resolution, :resolution].astype(np.float32)
-            x, y = low[0]+(col+.5)*size/resolution-.5, low[1]+(row+.5)*size/resolution-.5
-            target = cv2.remap(mask, x.astype(np.float32), y.astype(np.float32), cv2.INTER_LINEAR,
-                               borderMode=cv2.BORDER_CONSTANT, borderValue=0)
-            # Exclude cuff/forearm and the artificial wrist cut; retain all distal hand pixels.
-            domain = (((x-j[0, 0])*axis[0]+(y-j[0, 1])*axis[1]) > 8).astype(np.float32)
-            domain *= (x >= 0) & (x < mask.shape[1]-1) & (y >= 0) & (y < mask.shape[0]-1)
-            binary = (target >= .5).astype(np.uint8)
-            outside.append(cv2.distanceTransform(1-binary, cv2.DIST_L2, 5)*size/resolution)
-            inside.append(cv2.distanceTransform(binary, cv2.DIST_L2, 5)*size/resolution)
             targets.append(target)
             domains.append(domain)
+            outside.append(outer_distance)
+            inside.append(inner_distance)
         to = lambda x: torch.as_tensor(np.asarray(x), dtype=torch.float32, device=device)
         self.boxes = to(self.boxes)
         self.target, self.domain = to(targets), to(domains)
@@ -116,8 +136,17 @@ class FullMaskBatch:
         self.target_area = (self.target*self.domain).sum((1, 2)).clamp_min(1)
         self.last_prediction = None
 
+    def project(self, vertices):
+        parameters = None
+        if self.cached_parameters is not None:
+            key = vertices.device, vertices.dtype
+            if key not in self.cached_parameters:
+                self.cached_parameters[key] = camera_parameters(self.records, self.side, *key)
+            parameters = self.cached_parameters[key]
+        return project_native(vertices[self.frame], self.records, self.side, parameters)
+
     def render(self, vertices):
-        uv, depth = project_native(vertices[self.frame], self.records, self.side)
+        uv, depth = self.project(vertices)
         return raster_mask(self.context, uv, depth, self.faces, self.boxes, self.resolution)
 
     def terms(self, vertices):
@@ -194,7 +223,7 @@ def ordered_mask(clip, triangles, resolution, context):
 
 class OrderedFullMaskBatch(FullMaskBatch):
     def render(self, vertices):
-        uv, depth = project_native(vertices[self.frame], self.records, self.side)
+        uv, depth = self.project(vertices)
         clip = clip_vertices(uv, depth, self.boxes)
         return ordered_mask(clip, self.faces, self.resolution, self.context)
 

@@ -398,7 +398,7 @@ class Fit:
         return q, indices, chosen
 
     @torch.no_grad()
-    def store(self, name, q, ii, relaxed, weight, *, source=None, destination=None, mounts=None):
+    def store(self, name, q, ii, relaxed, weight, *, source=None, destination=None, mounts=None, compressed=True):
         assert len(ii) == len(self.ts)
         src = paths(self.group, self.hand)["soft35"] if source is None else source
         with np.load(src) as a:
@@ -460,7 +460,7 @@ class Fit:
         )
         dest = checkpoint(self.group, name, self.hand) if destination is None else destination
         dest.parent.mkdir(parents=True, exist_ok=True)
-        save(dest, z)
+        save(dest, z, compressed=compressed)
         print(
             self.group,
             self.hand,

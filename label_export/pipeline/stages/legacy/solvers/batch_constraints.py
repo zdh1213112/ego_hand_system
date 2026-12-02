@@ -313,6 +313,7 @@ def run(group, h, check_only=False, tips_only=False, *, study=HERE):
         source=src,
         destination=destination,
         mounts=dict(approved_for_training=np.array(False)),
+        compressed=tips_only or not case.config.get("compact_fit_candidates", False),
     )
     if tips_only:
         with np.load(destination) as out:

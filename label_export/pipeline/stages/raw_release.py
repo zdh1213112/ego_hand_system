@@ -33,10 +33,16 @@ def assemble(root,g):
     tmp=src/'reference';tmp.mkdir(exist_ok=True)
     # The same rejection checker uses only the camera image size from this summary.
     write_json(tmp/'summary.json',summary)
-    rejected=list(rejection_rows(src,root,accepted))
+    from recordings.export_selection import full_rows, counts
+    config=json.loads((root/'records/raw_case.json').read_text())
+    selection=config.get('export_frame_selection')
+    full=list(full_rows(root)) if selection and selection.get('mode') != 'off' else data
+    if full is not data:
+        summary['export_frame_selection']=counts(selection, full, data, config.get("present_hands", ("left","right")))
+    rejected=list(rejection_rows(src,root,{key(r) for r in full}))
     lines(root/'index.jsonl',data);lines(root/'index_with_glove.jsonl',(dict(r,label=r['glove_label']) for r in data))
     lines(root/'frames.jsonl',frames.values());lines(root/'rejected.jsonl',rejected)
-    times=sorted({r['sync_index'] for r in data})
+    times=sorted({r['sync_index'] for r in full})
     if len(times)<2:raise ValueError('有效时间太少，无法时间隔离验证')
     import yaml
     params=yaml.safe_load((Path(__file__).resolve().parents[1]/'defaults.yaml').read_text())
@@ -51,7 +57,7 @@ def assemble(root,g):
     summary.update(sample_count=len(data),label_count=len(data),image_count=len(frames),side_counts=dict(sides),camera_counts=dict(Counter(r['camera'] for r in data)),rejected_count=len(rejected),annotation_policy='accepted_hand_instances',approved_for_training=False,fit_method='legacy')
     write_json(root/'summary.json',summary)
 
-def review(root,g):
+def review(root,g, *, boards_only=None):
     import sys
     from .legacy.raw_export import setup
     case=setup(root/'records/raw_case.json')
@@ -59,8 +65,11 @@ def review(root,g):
     from .legacy.review import board,sha
     from anatomy_common import signed_flex,anatomy_stats,REFERENCE
     from .legacy.solvers.evaluate import gate_anatomy
-    src=root/'geometry_input'/g;dest=root/'review';dest.mkdir(exist_ok=True)
-    native,cams,rt,frames=geometry(g);meta={};refs=json.loads((case.assets/'wilor_reference.json').read_text())[REFERENCE]
+    src=root/'geometry_input'/g;dest=boards_only or root/'review';dest.mkdir(exist_ok=True)
+    render_boards = boards_only is not None or not case.config.get('review_media_on_demand')
+    if render_boards:
+        native,cams,rt,frames=geometry(g)
+    meta={};refs=json.loads((case.assets/'wilor_reference.json').read_text())[REFERENCE]
     with np.load(root/'sequence.npz') as z:
         data={k:z[k] for k in ('pose_valid','pass_surface','isolated_pose','joints_3d_glove')}
     for s,h in case.indexed(case.hands):
@@ -70,15 +79,18 @@ def review(root,g):
         a=anatomy_stats(flex);failed=gate_anatomy(a,refs[h])
         surface=anatomy_stats(signed_flex(data['joints_3d_glove'][ts,s].astype(float),bool(s)))
         surface_failed=gate_anatomy(surface,refs[h])
-        selected=np.flatnonzero(good)
-        for k,i in enumerate(selected[np.linspace(0,len(selected)-1,min(8,len(selected))).round().astype(int)]):
-            t=int(ts[i]);markers=np.where(d['marker_valid'][i,:,None],d['target24'][i],np.nan)
-            glove=data['joints_3d_glove'][t,s]*[1 if s else -1,1,1]
-            rgb=board(native,cams,rt,frames,t,s,d['joints'][i],markers,h,glove=glove)
-            import cv2
-            image=dest/f'{h}_{k+1:02}_sync{t}.jpg'
-            if not cv2.imwrite(str(image),rgb):raise IOError(image)
+        if render_boards:
+            selected=np.flatnonzero(good)
+            for k,i in enumerate(selected[np.linspace(0,len(selected)-1,min(8,len(selected))).round().astype(int)]):
+                t=int(ts[i]);markers=np.where(d['marker_valid'][i,:,None],d['target24'][i],np.nan)
+                glove=data['joints_3d_glove'][t,s]*[1 if s else -1,1,1]
+                rgb=board(native,cams,rt,frames,t,s,d['joints'][i],markers,h,glove=glove)
+                import cv2
+                image=dest/f'{h}_{k+1:02}_sync{t}.jpg'
+                if not cv2.imwrite(str(image),rgb):raise IOError(image)
         meta[h]=dict(valid=len(ts),passed=int(data['pass_surface'][ts,s].sum()),anatomy=a,surface_anatomy=surface,surface_failed_19=[x for x in surface_failed if (x['digit'],x['joint'])!=('thumb','CMC')],failed_19=[x for x in failed if (x['digit'],x['joint'])!=('thumb','CMC')])
+    if boards_only is not None:
+        return
     with (src/'decisions/photo.csv').open() as f:
         import csv
         per_side={h:Counter() for h in case.hands}

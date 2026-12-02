@@ -34,13 +34,17 @@ def check(root,archive):
     return f
 
 
-def check_clocks(root):
+def check_clocks(root, sync_range=None):
     native=root/'native/processed/ego/normalized_multiview'
     with (native/'multiview_frames.csv').open() as stream:
         rows=list(csv.DictReader(stream))
     if not rows:raise ValueError('Empty four-camera exposure timeline')
+    start, end = sync_range if sync_range is not None else (0, len(rows))
+    if not 0 <= start < end <= len(rows):
+        raise ValueError(f'Sync range {start}:{end} outside {len(rows)} synchronized frames')
+    rows = rows[start:end]
     ref=np.array([int(r['reference_timestamp_ns']) for r in rows],np.int64)
-    np.testing.assert_array_equal([int(r['sync_index']) for r in rows],np.arange(len(rows)))
+    np.testing.assert_array_equal([int(r['sync_index']) for r in rows],np.arange(start,end))
     if (np.diff(ref)<=0).any():raise ValueError('Unordered exposure timeline')
     for c in range(4):
         name=f'camera{c}'

@@ -196,5 +196,5 @@ def fit(hand, *, group=GROUP, prior_dir=PARENT, dest=DEST, anchor=883, calibrati
     fitted["root_anchor_error_mm"]=(np.linalg.norm(recover-prior["finger0_target"],axis=-1)*1000).astype(np.float32)
     np.testing.assert_allclose(result["predicted24"][:,:3], wrist[:,None]+local@rot.transpose(0,2,1), atol=1e-6,rtol=0)
     (dest/"initial_fit").mkdir(parents=True,exist_ok=True)
-    save(dest/"initial_fit"/(hand+".npz"),fitted)
+    save(dest/"initial_fit"/(hand+".npz"), fitted, compressed=not case.config.get("compact_fit_candidates", False))
     print(hand,"cuff mm median/p95",np.percentile(err[:,:3][seen],[50,95]).tolist(),"surface",np.nanmedian(fitted["marker_error_mm"][:,3:]), flush=True)

@@ -183,20 +183,29 @@ def legend():
        '若有黄色菱形，它是 legacy 外旋腕部参照，不参与训练。')
 
 
-def write_video(native,review,rows,paths,draw_label=None):
+def write_video(native,review,rows,paths,draw_label=None,sync_range=None):
     cap=video(native,0);fps=cap.get(cv2.CAP_PROP_FPS);dst=review/'camera0_full.mp4'
     # Preserve source exposure cadence, including periods where neither hand has a label.
     frame_ids={int(r['camera0_frame_index']):int(r['sync_index']) for r in rows}
     expected_source=round(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    first_frame = 0
+    if sync_range is not None:
+        start, end = sync_range
+        frame_ids = {f:t for f,t in frame_ids.items() if start <= t < end}
+        first_frame, last_frame = min(frame_ids), max(frame_ids)
+        expected_source = last_frame - first_frame + 1
+        if not cap.set(cv2.CAP_PROP_POS_FRAMES, first_frame):
+            cap.release()
+            raise ValueError(f'Cannot seek to camera0 frame {first_frame}')
     original_width=int(cap.get(cv2.CAP_PROP_FRAME_WIDTH));original_height=int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     width=min(960,original_width)//2*2;height=round(original_height*width/original_width/2)*2
     cmd=['ffmpeg','-hide_banner','-loglevel','error','-y','-f','rawvideo','-pix_fmt','bgr24','-s',f'{width}x{height}','-r',str(fps),'-i','pipe:0','-an','-c:v','libx264','-threads','2','-preset','veryfast','-crf','19','-pix_fmt','yuv420p','-movflags','+faststart',str(dst.with_suffix('.pending.mp4'))]
     proc=subprocess.Popen(cmd,stdin=subprocess.PIPE);count=0;labelled=0
     try:
-        while True:
+        while sync_range is None or count < expected_source:
             ok,im=cap.read()
             if not ok:break
-            t=frame_ids.get(count);shown=[]
+            t=frame_ids.get(first_frame + count);shown=[]
             for side in (0,1):
                 p=paths.get((t,0,side))
                 if p:
@@ -204,12 +213,12 @@ def write_video(native,review,rows,paths,draw_label=None):
                     shown.append(HANDS[side])
             labelled+=bool(shown)
             im=cv2.resize(im,(width,height),interpolation=cv2.INTER_AREA)
-            caption=f'cam0 frame {count}  sync {t}  '+(', '.join(shown) or 'no exported hand')
+            caption=f'cam0 frame {first_frame + count}  sync {t}  '+(', '.join(shown) or 'no exported hand')
             cv2.putText(im,caption,(10,27),0,.60,(18,18,18),3,cv2.LINE_AA)
             cv2.putText(im,caption,(10,27),0,.60,(245,245,245),1,cv2.LINE_AA)
             proc.stdin.write(im.tobytes());count+=1
     finally:cap.release();proc.stdin.close();rc=proc.wait()
-    if rc or not count or count!=expected_source or max(frame_ids,default=-1)>=count:
+    if rc or not count or count!=expected_source or max(frame_ids,default=-1)>=first_frame+count:
         raise RuntimeError(f'camera0 整段校验失败，解码 {count}/{expected_source} 帧，编码器状态 {rc}')
     pending=dst.with_suffix('.pending.mp4')
     check=json.loads(subprocess.check_output(['ffprobe','-v','error','-select_streams','v:0','-show_entries','stream=nb_frames','-of','json',str(pending)]))
@@ -219,6 +228,7 @@ def write_video(native,review,rows,paths,draw_label=None):
 
 def wrist_review(root,cfg):
     torch.set_num_threads(1);cv2.setNumThreads(1)
+    deferred = cfg.get('review_media_on_demand', False)
     method=cfg['fit_method'];g=cfg['id'];review=root/'review';out=review/'wrist_preview';out.mkdir(exist_ok=True,parents=True)
     native=root/'native/processed/ego/normalized_multiview';cams,rt,rows=source_geometry(native)
     (review/'WRIST_REVIEW.md').write_text(f'# {g} · 腕点预览\n\n正在从逐曝光训练格式标签生成四机图像。\n')
@@ -273,34 +283,44 @@ def wrist_review(root,cfg):
                             measured[s,t]*[1 if s else -1,1,1],pure=pure,outward=legacy_target,frame_index=frame,
                             source=str(src/strict) if strict else 'step06 training-format candidate',legacy_wrist=method=='legacy')
                         if p is not None:labels[t,c,s]=p
-                    if t in choices[h].values():panels[t,c,s]=panel(im,[p],['MANO'],f'{h} cam{c} {t}')
+                    if not deferred and t in choices[h].values():panels[t,c,s]=panel(im,[p],['MANO'],f'{h} cam{c} {t}')
         finally:cap.release()
     for c in range(4):collect(c,sorted(review_times))
     media={}
-    for s,h in indexed(present(cfg)):
-        for pose,t in choices[h].items():
-            dest=out/f'{h}_{pose}.jpg'
-            if not cv2.imwrite(str(dest),np.vstack([panels[t,c,s] for c in range(4)])):raise OSError(dest)
-            media[str(dest.relative_to(review))]=digest(dest)
-    initial=[f'# {g} · 腕点候选图','',legend(),'','各行是同一只手的四机图，左列原图，右列为本阶段训练格式标签。整段视频和抽检在继续生成。','']
-    for h,vals in choices.items():
-        initial+=['**'+h+'**　'+' · '.join(f'[{name} {t}](wrist_preview/{h}_{name}.jpg)' for name,t in vals.items()),'']
-    (review/'WRIST_REVIEW.md').write_text('\n'.join(initial)+'\n')
-    write_json(out/'images_ready.json',dict(selected=choices,images=media,complete_review=False))
-    collect(0,(t for t in range(len(rows)) if t not in review_times))
+    if not deferred:
+        for s,h in indexed(present(cfg)):
+            for pose,t in choices[h].items():
+                dest=out/f'{h}_{pose}.jpg'
+                if not cv2.imwrite(str(dest),np.vstack([panels[t,c,s] for c in range(4)])):raise OSError(dest)
+                media[str(dest.relative_to(review))]=digest(dest)
+        initial=[f'# {g} · 腕点候选图','',legend(),'','各行是同一只手的四机图，左列原图，右列为本阶段训练格式标签。整段视频和抽检在继续生成。','']
+        for h,vals in choices.items():
+            initial+=['**'+h+'**　'+' · '.join(f'[{name} {t}](wrist_preview/{h}_{name}.jpg)' for name,t in vals.items()),'']
+        (review/'WRIST_REVIEW.md').write_text('\n'.join(initial)+'\n')
+        write_json(out/'images_ready.json',dict(selected=choices,images=media,complete_review=False))
+    review_range = range(*cfg.get('sync_range', (0, len(rows))))
+    collect(0,(t for t in review_range if t not in review_times))
     n=audit(labels.values(),out)
     from recordings.loader_audit import check
-    check(out,lambda _:native)
-    counts=write_video(native,out,rows,labels)
+    if deferred:
+        check(out,lambda _:native,transient_images=True)
+    else:
+        check(out,lambda _:native)
+    counts = None if deferred else write_video(native,out,rows,labels,sync_range=cfg.get("sync_range"))
     with (out/'labels_sha256.csv').open('w') as stream:
         w=csv.writer(stream);w.writerow(['sync','camera','side','relative_path','sha256'])
         for (t,c,s),p in sorted(labels.items()):w.writerow([t,c,s,p.relative_to(out),digest(p)])
-    for f in ['camera0_full.mp4','labels_sha256.csv','pixel_audit.json']:media['wrist_preview/'+f]=digest(out/f)
+    for f in (['labels_sha256.csv','pixel_audit.json'] if deferred else ['camera0_full.mp4','labels_sha256.csv','pixel_audit.json']):media['wrist_preview/'+f]=digest(out/f)
     proof=review/'wrist_preview_targets.json';write_json(proof,dict(method=method,sample_count=len(labels),
         selected=choices,camera0=counts,targets_sha256=digest(review/'wrist_targets.json'),media=media))
     sign=review/'wrist_signoff.json';template=json.loads(sign.read_text())
     if template.get('approved'):raise ValueError('此腕点签收已经生效，不能重建')
     write_json(sign,dict(template,preview_sha256=digest(proof)))
+    if deferred:
+        (review/'WRIST_REVIEW.md').write_text(
+            f'# {g} · 腕点数值审核\n\n像素与训练读取抽检 {n} 份。'
+            '复核图板和视频可用 render_review_media.py 按需生成。\n')
+        return [proof,review/'WRIST_REVIEW.md']
     lines=[f'# {g} · {method} 腕点签收','',legend(),'',
            '当前为第 06 步候选。页面和视频从已保存的单相机训练格式 NPY 读取关节、网格和手套点。'
            '第 12 步会从最终导出文件再画一次，并列出同帧 J0 的变化。','']
@@ -364,6 +384,7 @@ def dataset_review(root,cfg):
         fixed={int(json.loads(early.read_text())['sync'])} if early.is_file() else set()
         times[s]=sorted(set(map(int,pick))|{wrist[h]['sync']}|fixed)
         with np.load(root/'geometry_input'/cfg['id']/'tracks'/(h+'.npz') if cfg['fit_method']=='legacy' else root/'tracks'/(h+'.npz')) as z:faces[s]=z['faces']
+    deferred = cfg.get('review_media_on_demand', False)
     panels={};labels={};deltas={}
     for c in range(4):
         cap=video(native,c)
@@ -389,12 +410,31 @@ def dataset_review(root,cfg):
                                 before=read_sample(draft);after=read_sample(sample)
                                 delta=((after['joints_3d'][0]+after['trans'])-(before['joints_3d'][0]+before['trans']))
                                 deltas[f'{h}_cam{c}']=dict(mm=float(np.linalg.norm(delta)*1000),px=float(np.linalg.norm(after['training_joints_2d_native'][0]-before['training_joints_2d_native'][0])))
-                    if t in times[s]:panels[t,c,s]=panel(im,[sample],['final'],f'{h} cam{c} {t}')
+                    if not deferred and t in times[s]:panels[t,c,s]=panel(im,[sample],['final'],f'{h} cam{c} {t}')
         finally:cap.release()
     n=audit(labels.values(),out)
     from recordings.loader_audit import check
-    check(out,lambda _:native)
-    v=write_video(native,out,frames,labels);files={}
+    if deferred:
+        check(out,lambda _:native,transient_images=True)
+    else:
+        check(out,lambda _:native)
+    if deferred:
+        plan = out / 'media_inputs.json'
+        write_json(plan, dict(panel_syncs={h:times[s] for s,h in indexed(present(cfg))},
+                              labels=[dict(sync=t, camera=c, side=s, path=str(p.relative_to(out)), sha256=digest(p))
+                                      for (t,c,s),p in sorted(labels.items())]))
+        target = dest / 'dataset_targets.json'
+        meta = json.loads(target.read_text())
+        meta.update(stage06_to_final_J0=deltas, approved_for_training=False, review_media='on_demand',
+                    review_image_sha256={str(p.relative_to(dest)):digest(p) for p in (plan,out/'pixel_audit.json')})
+        write_json(target,meta)
+        write_json(dest/'dataset_signoff.json',dict(approved=False,sha256=digest(target)))
+        (dest/'DATASET_REVIEW.md').write_text(
+            f"# {cfg['id']} · 候选标签\n\n原始训练格式样本 {len(index)} 份。"
+            f"[像素抽检 {n} 份](dataset_preview/pixel_audit.json) · [训练读取](../loader_check.json)\n\n"
+            "复核视频和四机位叠图可用 render_review_media.py 按需生成。\n")
+        return [target, dest/'DATASET_REVIEW.md', plan, out/'pixel_audit.json']
+    v=write_video(native,out,frames,labels,sync_range=cfg.get("sync_range"));files={}
     for s,h in indexed(present(cfg)):
         for t in times[s]:
             p=out/f'{h}_sync{t:04}.jpg'

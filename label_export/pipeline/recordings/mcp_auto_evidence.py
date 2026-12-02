@@ -24,6 +24,16 @@ def exported_poses(candidate, side):
     return poses
 
 
+def cohort_syncs(candidate, side):
+    from recordings.export_selection import full_evidence
+    evidence = full_evidence(candidate.dataset)
+    if evidence is None:
+        return set(exported_poses(candidate, side))
+    with np.load(evidence) as data:
+        keys = data["keys"]
+        return set(keys[keys[:, 1] == side, 0])
+
+
 def anatomy(candidate, side):
     from stages.legacy.raw_export import setup
 
@@ -33,9 +43,9 @@ def anatomy(candidate, side):
     from stages.legacy.solvers.evaluate import gate_anatomy
 
     hand = ("left", "right")[side]
-    poses = exported_poses(candidate, side)
+    from recordings.export_selection import dataset_poses
+    poses, coverage = dataset_poses(candidate.dataset, side)
     surface = read_json(candidate.root / "review/dataset_targets.json")[hand]
-    coverage = sum(row["side"] == side for row in rows(candidate.dataset / "index.jsonl"))
     valid = surface["valid"]
     ratios = dict(surface_pass_ratio=surface["passed"] / valid if valid else None,
                   export_coverage_ratio=coverage / (4 * valid) if valid else None,
@@ -43,7 +53,7 @@ def anatomy(candidate, side):
     if not poses:
         return dict(ratios, passed_19=0, mean_hyper_pp=None, mean_zig_pp=None)
     reference = read_json(case.assets / "wilor_reference.json")[REFERENCE][hand]
-    joints = [np.load(path, allow_pickle=True).item()["joints_3d"] for path in poses.values()]
+    joints = list(poses.values())
     flex = signed_flex(np.asarray(joints, dtype=float), bool(side))
     hyper, zig = flags(flex)
     failures = [item for item in gate_anatomy(anatomy_stats(flex), reference)
@@ -185,7 +195,7 @@ def bootstrap(a, b, common, policy):
 
 def holdout(recording, side, old, new, policy):
     hand = ("left", "right")[side]
-    common = exported_poses(old, side).keys() & exported_poses(new, side).keys()
+    common = cohort_syncs(old, side) & cohort_syncs(new, side)
     return bootstrap(held_points(old.root, recording, hand), held_points(new.root, recording, hand), common, policy)
 
 

@@ -46,7 +46,7 @@ def corrected_final(track, fit, selected):
 def audit(root, out, case, fit, selected):
     from anatomy_common import DIGITS, JOINTS, signed_flex
     from recordings.anatomy_audit import events
-    from stages.signed import rows, write_json
+    from stages.signed import write_json
     from stages.fingerprint import digest
     from observations import geometry
 
@@ -56,7 +56,8 @@ def audit(root, out, case, fit, selected):
     import json
     meta = json.loads(target.read_text())
     used = {0: {}, 1: {}}
-    for row in rows(root/'index.jsonl'):
+    from recordings.export_selection import full_rows
+    for row in full_rows(root):
         by_time = used[row['side']]
         t = row['sync_index']
         by_time[t] = by_time.get(t, 0) + 1

@@ -102,7 +102,10 @@ def prepare(group, hand):
     del data
     base = dest / "baseline"
     base.mkdir(exist_ok=True)
-    if not (base / "initial_fit" / (hand + ".npz")).exists():
+    compact = case.config.get("compact_fit_candidates", False)
+    initial = base / "initial_fit" / (hand + ".npz")
+    locked = base / "tracks" / (hand + ".npz")
+    if not initial.exists() and not (compact and locked.exists()):
         fit(
             hand,
             group=group,
@@ -112,8 +115,10 @@ def prepare(group, hand):
             calibration_mask=~held,
             cuff_template=template,
         )
-    if not (base / "tracks" / (hand + ".npz")).exists():
+    if not locked.exists():
         lock(hand, group=group, prior_dir=outward, dest=base)
+    if compact:
+        initial.unlink(missing_ok=True)
     return base, outward, stamps, held, template
 
 def calibrate(group, hand, base, held, template):

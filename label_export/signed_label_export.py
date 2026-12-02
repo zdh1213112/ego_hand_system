@@ -26,9 +26,19 @@ def run(args, profile, resolve_sources):
     physical = policy["wilor_gate"] == "sdk_and_optics"
     if physical and args.wilor_observations:
         raise ValueError("sdk_and_optics does not accept --wilor-observations")
+    from recordings.export_selection import options as selection_options
+    export_options = selection_options(profile)
+    media_option = "review_media_on_demand"
+    optimization_options = {"parallel_hand_camera_fit", "compact_fit_candidates", media_option}
+    for name in sorted(optimization_options):
+        enabled = profile.get(name, False)
+        if type(enabled) is not bool:
+            raise ValueError(f"{name} must be boolean")
+        if enabled:
+            export_options[name] = True
     cfg = profile["label_pipeline"]
     if (
-        set(profile) - set(gate.OPTIONS) - set(wrist_stability.OPTIONS) - {mcp_auto_select.OPTION, mcp_auto_select.POLICY_OPTION, "single_hand_pipeline", "mcp_out_mode", "sync_mode", "deterministic_contour", "fast_exact_pipeline", "fast_exact", "batched_window_fit", "batched_fit", "pose_prior", "prior_weight"} != {"schema_version", "label_pipeline"}
+        set(profile) - set(gate.OPTIONS) - set(wrist_stability.OPTIONS) - optimization_options - {"export_frame_selection", "step12_stratified_check", mcp_auto_select.OPTION, mcp_auto_select.POLICY_OPTION, "single_hand_pipeline", "mcp_out_mode", "sync_mode", "deterministic_contour", "fast_exact_pipeline", "fast_exact", "batched_window_fit", "batched_fit", "pose_prior", "prior_weight"} != {"schema_version", "label_pipeline"}
         or ("deterministic_contour" in profile and type(profile["deterministic_contour"]) is not bool)
         or profile["schema_version"] != 1
         or not isinstance(cfg, dict)
@@ -92,7 +102,27 @@ def run(args, profile, resolve_sources):
         if not obs and not physical:
             for path in weights.values():
                 path.resolve(strict=True)
+    if full_fit and media_option not in profile and (args.resume or args.publish):
+        prior_settings = out / "settings.json"
+        if prior_settings.is_file() and json.loads(prior_settings.read_text()).get(media_option, False):
+            export_options[media_option] = True
+    if export_options and not full_fit:
+        raise ValueError("The requested export options require the signed v4 pipeline")
+    window = {}
+    if getattr(args, "sync_range", None) is not None:
+        parts = args.sync_range.split(":")
+        if len(parts) != 2 or not all(s.isascii() and s.isdecimal() for s in parts) or int(parts[0]) >= int(parts[1]):
+            raise ValueError("--sync-range requires 0 <= START < END (exclusive)")
+        if not full_fit or not physical:
+            raise ValueError("Window export requires the signed SDK and optics fitting pipeline")
+        window["sync_range"] = list(map(int, parts))
+    if getattr(args, "preparation_source", None) is not None:
+        if not window:
+            raise ValueError("--preparation-source requires --sync-range")
+        window["preparation_source"] = str(args.preparation_source.resolve(strict=True))
     settings = dict(
+        **export_options,
+        **window,
         mode=mode,
         hands=hands, present_hands=hands, single_hand_pipeline=single_policy,
         ego=str(ego.resolve()),
@@ -108,6 +138,7 @@ def run(args, profile, resolve_sources):
     deterministic = profile.get("deterministic_contour", cfg.get("overrides", {}).get("parameters", {}).get("deterministic_contour", False))
     execution_profile = {"sync_mode": "imu_gyro", **profile} if "sync_mode" not in cfg.get("overrides", {}).get("parameters", {}) else profile
     actual = provenance(REPO,cfg,name,hands,weights,obs,seed,placement,single_config,deterministic,physical,execution_profile)
+    actual["effective_parameters"].update(export_options)
     if stability.get("step4_robust_recovery") and not full_fit:
         raise ValueError("step4_robust_recovery requires the unified v4 fitting pipeline")
     if stability.get(wrist_stability.GEOMETRY_GUARD) and not full_fit:
@@ -304,6 +335,8 @@ def run(args, profile, resolve_sources):
             if not obs.exists():
                 archive(inference, obs)
         config = dict(
+            **export_options,
+            **window,
             mode="from_raw",
             fit_method="legacy",
             wrist_policy="adaptive_measured",
@@ -399,4 +432,7 @@ def run(args, profile, resolve_sources):
             print(f"[quality] manual_review_warning={str(warning).lower()}"
                   f"{' ' + reasons if reasons else ''} | {alert_path}", flush=True)
         print("[training labels]", result, flush=True)
-        print("[final video]", result / "review/camera0_full.mp4", flush=True)
+        if settings.get(media_option):
+            print("[review media on demand]", REPO / "label_export/render_review_media.py", out, flush=True)
+        else:
+            print("[final video]", result / "review/camera0_full.mp4", flush=True)

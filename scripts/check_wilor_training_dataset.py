@@ -27,6 +27,9 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dataset", type=Path)
     parser.add_argument("--reference", type=Path, help="optional reference NPY such as 000865.npy")
+    parser.add_argument("--validation-manifest", type=Path, help="Deep-check these exact rows after validating the full index")
+    parser.add_argument("--report-json", type=Path)
+    parser.add_argument("--archived-images", action="store_true", help="Read the intermediate native JPEG archive")
     parser.add_argument("--max-samples", type=int, default=0)
     parser.add_argument("--projection-tolerance-px", type=float, default=1e-3)
     parser.add_argument(
@@ -210,7 +213,18 @@ def main() -> int:
     root = args.dataset.resolve()
     image_root = root / "images"
     label_root = root / "labels"
-    images = sorted(image_root.glob("*.jpg"))
+    from native_jpegs import ARCHIVE, Reader
+    archived = args.archived_images
+    if archived and not (root / ARCHIVE).is_file():
+        raise FileNotFoundError(root / ARCHIVE)
+    if archived:
+        reader = Reader(root)
+        try:
+            images = [root / name for name in reader.names()]
+        finally:
+            reader.close()
+    else:
+        images = sorted(image_root.glob("*.jpg"))
     labels = sorted(label_root.glob("*.npy"))
     if not images or not labels:
         raise ValueError("images and labels must be nonempty")
@@ -266,6 +280,16 @@ def main() -> int:
             raise ValueError("reference and export use different image spaces")
         reference_signature = _signature(reference)
     selected = labels[: args.max_samples or None]
+    if args.validation_manifest:
+        if args.max_samples:
+            raise ValueError("Use one selection method")
+        requested = [json.loads(line) for line in args.validation_manifest.read_text().splitlines()]
+        if not requested or len({r["label"] for r in requested}) != len(requested):
+            raise ValueError("Empty or duplicate deep-check manifest")
+        for row in requested:
+            if index_by_stem.get(Path(row["label"]).stem) != row:
+                raise ValueError(f"Deep-check row differs from index: {row['label']}")
+        selected = [root / row["label"] for row in requested]
     maximum_projection_error = 0.0
     side_counts = {0: 0, 1: 0}
     records: list[tuple[Path, dict[str, Any]]] = []
@@ -273,7 +297,22 @@ def main() -> int:
     # older camera files with newly written geometry incurs a seek per sample.
     selected_images = sorted({root / index_by_stem[path.stem]["image"] for path in selected})
     with ThreadPoolExecutor(max_workers=4) as pool:
-        image_sizes = dict(zip(selected_images, pool.map(_decoded_image_size, selected_images)))
+        if archived:
+            from collections import defaultdict
+            requested = set(selected_images)
+            groups = defaultdict(list)
+            with Reader(root) as source:
+                for camera, name in source.ordered_names():
+                    if root / name in requested:
+                        groups[camera].append(name)
+
+            def decode_camera(names):
+                with Reader(root) as source:
+                    return [(root / name, source.image(name).shape[:2]) for name in names]
+
+            image_sizes = dict(pair for pairs in pool.map(decode_camera, groups.values()) for pair in pairs)
+        else:
+            image_sizes = dict(zip(selected_images, pool.map(_decoded_image_size, selected_images)))
     for label_path in selected:
         sample = np.load(label_path, allow_pickle=True).item()
         _contract(sample, torch)
@@ -389,6 +428,8 @@ def main() -> int:
             "left": side_counts[0], "right": side_counts[1],
         },
     }
+    if args.report_json:
+        args.report_json.write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 

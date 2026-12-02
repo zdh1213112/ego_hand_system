@@ -49,3 +49,20 @@ def test_public_fast_profile_records_and_passes_resolved_switches(tmp_path, monk
         env = call.kwargs['env']
         assert env['EGO_FAST_PARALLEL_HANDS'] == env['EGO_FAST_IMAGE_ALIGNMENT'] == '1'
         assert env['NVIDIA_TF32_OVERRIDE'] == '0'
+
+
+def test_contour_mask_archive_requires_explicit_option():
+    default = resolve({'fast_exact_pipeline': True})
+    assert 'contour_mask_archive' not in default['fast_exact']
+    assert environment(default)['EGO_FAST_CONTOUR_MASK_ARCHIVE'] == '0'
+    config = {'fast_exact_pipeline': True, 'fast_exact': {'contour_mask_archive': True}}
+    assert environment(resolve(config))['EGO_FAST_CONTOUR_MASK_ARCHIVE'] == '1'
+    assert environment(resolve(config, dual_hand=False))['EGO_FAST_CONTOUR_MASK_ARCHIVE'] == '0'
+    assert resolve(resolve(config)) == resolve(config)
+
+
+def test_dense_mask_inputs_is_opt_in():
+    assert 'dense_mask_inputs' not in resolve({'fast_exact_pipeline':True})['fast_exact']
+    config={'fast_exact_pipeline':True,'fast_exact':{'dense_mask_inputs':True}}
+    assert resolve(config)['fast_exact']['dense_mask_inputs']
+    assert 'dense_mask_inputs' not in resolve(config,dual_hand=False)['fast_exact']

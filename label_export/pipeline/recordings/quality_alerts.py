@@ -87,7 +87,6 @@ def collect(root, dataset, thresholds):
     """Use the step-12 independent camera audit and the actual final label poses."""
     from recordings.hands import indexed, from_root
     from stages.legacy.raw_export import setup
-    from stages.signed import rows
 
     case = setup(root / "records/raw_case.json")
     from anatomy_common import REFERENCE, anatomy_stats, signed_flex
@@ -96,16 +95,11 @@ def collect(root, dataset, thresholds):
     reference = read_json(case.assets / "wilor_reference.json")[REFERENCE]
     surface = read_json(root / "review/dataset_targets.json")
     decisions = root / "geometry_input" / case.recording / "decisions"
-    labels = {side: {} for side, _ in indexed(from_root(root))}
-    exposure_counts = dict.fromkeys(labels, 0)
-    for row in rows(dataset / "index.jsonl"):
-        side = row["side"]
-        labels[side].setdefault(row["sync_index"], row["label"])
-        exposure_counts[side] += 1
+    from recordings.export_selection import dataset_poses
     measures = {}
     for side, hand in indexed(from_root(root)):
-        poses = labels[side]
-        joints = [np.load(dataset / path, allow_pickle=True).item()["joints_3d"] for path in poses.values()]
+        poses, exposure_count = dataset_poses(dataset, side)
+        joints = list(poses.values())
         if joints:
             stats = anatomy_stats(signed_flex(np.asarray(joints, dtype=float), bool(side)))
             failures = [item for item in gate_anatomy(stats, reference[hand])
@@ -121,9 +115,9 @@ def collect(root, dataset, thresholds):
             "valid_poses": valid, "surface_passed": passed,
             "surface_pass_ratio": passed / valid if valid else None,
             "tip_guard_considered": guarded, "tip_guard_ratio": guarded / valid if valid and guarded is not None else None,
-            "exported_poses": len(poses), "exported_exposures": exposure_counts[side],
+            "exported_poses": len(poses), "exported_exposures": exposure_count,
             "possible_exposures": possible_exposures,
-            "export_coverage_ratio": exposure_counts[side] / possible_exposures if possible_exposures else None,
+            "export_coverage_ratio": exposure_count / possible_exposures if possible_exposures else None,
             "held_spots": len(errors), "held_median_px": median, "held_p95_px": p95,
             "failed_19": failures, "passed_19": 19 - len(failures) if joints else 0,
         }

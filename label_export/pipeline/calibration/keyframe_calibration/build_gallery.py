@@ -2,12 +2,16 @@
 """Publish the selected calibration views with masks, rejection reasons and contact sheets."""
 import argparse
 import json
+import sys
 from pathlib import Path
 
 import cv2
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(ROOT/'label_export/pipeline/calibration/full_silhouette'))
+from contour_masks import archive_member, read_mask
+
 REASONS = {
     'background_or_excessive_extent': '疑似连接背景／超出 marker 包络',
     'incomplete_marker_or_fingertip_coverage': '手指或 marker 覆盖不完整',
@@ -24,12 +28,16 @@ def main():
     a = ap.parse_args()
     d = json.loads(a.selection.read_text())
     audit = Path(d['report']['source_audit'])
-    original = json.loads((audit / 'data.js').read_text().removeprefix('window.CONTOUR_AUDIT=').strip().rstrip(';'))
+    original = json.loads((audit/'observations.json').read_text()) if (audit/'native_frame_index.sqlite').is_file() else json.loads((audit / 'data.js').read_text().removeprefix('window.CONTOUR_AUDIT=').strip().rstrip(';'))
     lookup = {(r['camera'], r['sync'], r['side']): r for r in original['records']}
     a.output.mkdir(parents=True, exist_ok=True)
     asset = a.output / 'assets'
     if not asset.exists():
         asset.symlink_to(audit.resolve(), target_is_directory=True)
+    import sys
+    sys.path.insert(0,str(Path(__file__).resolve().parents[4]/'scripts'))
+    from native_jpegs import Reader
+    images = Reader(audit)
     records = []
     counts = {}
     for r in d['records']:
@@ -39,12 +47,31 @@ def main():
         f.update(accepted=r['accepted_quality'], used_in_joint_fit=(r['camera'], r['sync']) in selected,
                  selected_for_calibration=(r['camera'], r['sync']) in selected,
                  metrics=r['metrics'], reason='；'.join(REASONS[x] for x in r['reasons']))
-        f['image'] = 'assets/' + f['image']
+        if images.db is not None:
+            dest = a.output / f['image']
+            dest.parent.mkdir(exist_ok=True)
+            if not dest.exists():
+                dest.write_bytes(images.jpeg(f['image']))
+        else:
+            f['image'] = 'assets/' + f['image']
         if f['mask']:
-            f['mask'] = 'assets/' + f['mask']
+            archive, name = archive_member(f['mask'])
+            if archive is None:
+                f['mask'] = 'assets/' + f['mask']
+            else:
+                # The browser needs an ordinary image only when the user builds a gallery.
+                mask = read_mask(audit / f['mask'])
+                rgba = np.zeros((*mask.shape, 4), np.uint8)
+                rgba[:, :, 3] = mask * 255
+                f['mask'] = f'masks/{name}.png'
+                target = a.output / f['mask']
+                target.parent.mkdir(exist_ok=True)
+                if not cv2.imwrite(str(target), rgba):
+                    raise OSError(f'Cannot write gallery mask {target}')
         records.append(f)
         for reason in r['reasons']:
             counts[REASONS[reason]] = counts.get(REASONS[reason], 0) + 1
+    images.close()
     report = dict(observations=str(a.selection.resolve()), hands=d['report']['hands'],
                   original_views=len(original['records']), scored=len(records),
                   good=sum(r['accepted'] for r in records),
@@ -77,7 +104,11 @@ def main():
                 alpha = cv2.imread(str(a.output / r['mask']), cv2.IMREAD_UNCHANGED)[:, :, 3] > 0
                 overlay = image.copy()
                 overlay[alpha] = (.75 * image[alpha] + .25 * np.array([50, 240, 90])).astype(np.uint8)
-                x1, y1, x2, y2 = np.rint(r['bbox']).astype(int)
+                if 'bbox' in r:
+                    x1, y1, x2, y2 = np.rint(r['bbox']).astype(int)
+                else:
+                    x1, y1, width, height = cv2.boundingRect(alpha.astype(np.uint8))
+                    x2, y2 = x1 + width, y1 + height
                 x1, y1, x2, y2 = max(0, x1), max(0, y1), min(image.shape[1], x2), min(image.shape[0], y2)
                 tile = np.zeros((270, 400, 3), np.uint8)
                 for k, im in enumerate([image, overlay]):

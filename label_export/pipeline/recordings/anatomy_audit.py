@@ -10,7 +10,7 @@ import numpy as np
 PIPE=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(PIPE))
 from stages.legacy.raw_export import setup
-from stages.signed import rows,write_json
+from stages.signed import write_json
 from recordings.hands import indexed, from_root
 
 
@@ -42,7 +42,8 @@ def run(root, out=None, fit=None, selected=None):
     g=case.recording
     used={0:set(),1:set()}
     samples=Counter()
-    for row in rows(root/'index.jsonl'):
+    from recordings.export_selection import full_rows
+    for row in full_rows(root):
         side=int(row['side']);t=int(row['sync_index'])
         used[side].add(t);samples[side,t]+=1
     final_meta=json.loads((root/'review/dataset_targets.json').read_text())

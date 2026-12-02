@@ -153,6 +153,11 @@ def run(variant, *, hand="right", output_dir=None, relaxed_ulnar=False, group=GR
             z["tip_kink_mm"] = kink.cpu().numpy()
             z["tip_cap_mm"] = cap.cpu().numpy()
     for key in ("locked_tip_reference_camera0_canonical_m","locked_tip_drift_mm","tip_lock_seed_fraction"):z.pop(key,None)
-    folder.mkdir(parents=True,exist_ok=True);save(folder/(hand+".npz"),z)
+    folder.mkdir(parents=True,exist_ok=True)
+    if variant == "hard" and case.config.get("compact_fit_candidates", False):
+        from stages.legacy.raw_export import OPTICAL_TRACK_FIELDS
+        save(folder / (hand + ".npz"), {key: z[key] for key in OPTICAL_TRACK_FIELDS}, compressed=False)
+    else:
+        save(folder / (hand + ".npz"), z)
     err=z["marker_error_mm"][:,3:];print(variant,"accept",np.sum((np.nanmedian(err,axis=1)<=2.5)&(np.nanmax(err,axis=1)<=8)),
         "surface",np.nanmedian(err),np.nanmax(err),"tip",np.percentile(dr,[50,95,100]),"fallback",fallback,flush=True)

@@ -102,7 +102,7 @@ def timeline(group, tracks=None):
     line["pass_surface"] = line["poses_pass_surface_limits"]
     return line, details, cameras, transforms
 
-def write_dataset(group, stage, *, tracks=None, metadata=None):
+def write_dataset(group, stage, *, tracks=None, metadata=None, share_images=False):
     line, details, cameras, transforms = timeline(group, tracks)
     save(stage / "sequence.npz", line)
     source = MOTION / group / "final/export/merged"
@@ -192,17 +192,24 @@ def write_dataset(group, stage, *, tracks=None, metadata=None):
                 cuff_points_observed=label["cuff_points_observed"],
                 approved_for_training=False,
             )
+            if share_images:
+                r.pop("source_image")
+                r.update(source_image_archive=str(source/"native_frame_index.sqlite"), source_image_member=frame["image"])
             valid.append((r, label))
         if reasons:
             omitted.append(dict(sync_index=t, camera=cam_id, reason=reasons[0], reasons=reasons))
             continue
         assert sorted(r["side"] for r, _ in valid) == [s for s, _ in case.indexed(case.hands)]
-        os.link(source / frame["image"], stage / frame["image"])
+        if not share_images:
+            os.link(source / frame["image"], stage / frame["image"])
         for row, label in valid:
             row["index"] = len(index)
             np.save(stage / row["label"], label)
             counts[cam_id] += 1
             index.append(row)
+    if share_images:
+        from native_jpegs import ARCHIVE
+        (stage/ARCHIVE).symlink_to(os.path.relpath(source/ARCHIVE,stage))
     write_jsonl(stage / "index.jsonl", index)
     write_jsonl(stage / "rejected.jsonl", omitted)
     write_frame_index(stage / "frames.jsonl", index)

@@ -27,6 +27,7 @@ def main():
     p.add_argument('--aligned-nokov', type=Path, help='aligned dual-hand NPZ: joints_base_m [2,F,21,3], valid [2,F,21]')
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--device', choices=['cpu', 'cuda'], default='cuda')
+    p.add_argument('--sync-range', nargs=2, type=int)
     p.add_argument('--sample-stride', type=int, default=1)
     p.add_argument('--max-samples', type=int, default=0)
     p.add_argument('--dry-run', action='store_true')
@@ -108,7 +109,8 @@ def main():
         '--aligned-nokov',aligned,'--dataset',dataset,
         '--output',out/'mano_input_cam01.npz',
         '--fusion-output',out/'nokov_observations_cam01','--source-group',group,
-        '--reference-camera','camera0','--cameras',*a.cameras])
+        '--reference-camera','camera0','--cameras',*a.cameras,
+        *(['--sync-range', *a.sync_range] if a.sync_range is not None else [])])
     run('fit', ROOT/'scripts/fit_mano_sequence.py', [
         '--input',out/'mano_input_cam01.npz','--mano-source',ROOT/'third_party/MANO',
         '--model-dir',ROOT/'models/mano','--output',out/'mano_fit_full_cam01',
