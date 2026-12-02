@@ -404,4 +404,5 @@ def run(
         source=source,
         destination=dest / (hand + ".npz"),
         mounts=dict(**mounts, betas=beta, approved_for_training=np.array(False)),
+        compressed=not case.config.get("compact_fit_candidates", False),
     )

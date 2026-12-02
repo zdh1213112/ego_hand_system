@@ -133,7 +133,8 @@ def fit_from_reference(data, endpoint, hand, pin_tips_3d=False, *, group=GROUP, 
     fitted["approved_for_training"] = np.array(False)
     return fitted
 
-def save(path, data):
+def save(path, data, *, compressed=True):
     tmp = path.with_suffix(".partial.npz")
-    np.savez_compressed(tmp, **data)
+    writer = np.savez_compressed if compressed else np.savez
+    writer(tmp, **data)
     tmp.replace(path)

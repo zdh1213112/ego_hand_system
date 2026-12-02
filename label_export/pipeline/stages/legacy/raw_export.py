@@ -8,6 +8,8 @@ import subprocess
 import sys
 import numpy as np
 
+OPTICAL_TRACK_FIELDS = ('pair_indices', 'predicted24', 'marker_valid')
+
 def link(source,destination):
     source=Path(source).resolve(strict=True)
     destination.parent.mkdir(parents=True,exist_ok=True)
@@ -75,7 +77,7 @@ def screen(case,src):
     with np.load(case.root/'sequence.npz') as seq:
         glove=seq['joints_2d_glove'];mano=seq['joints_2d_mano']
     def measured(track):
-        with np.load(track) as z:return {k:z[k] for k in ('pair_indices','predicted24','marker_valid')}
+        with np.load(track) as z:return {k:z[k] for k in OPTICAL_TRACK_FIELDS}
     for s,h in case.indexed(case.hands):
         base={k:measured(root/k/(h+'.npz')) for k in ('hard','soft')}
         assess.score_optical(g,h,base,cams,rt)

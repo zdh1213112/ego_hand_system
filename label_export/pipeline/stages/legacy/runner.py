@@ -125,6 +125,11 @@ def main():
         final=study/g/'final';archive=study/g/'before_mcp_angle_guard'
         if archive.exists():raise FileExistsError(archive)
         final.rename(archive);(study/'angle_guard'/g/'final').rename(final)
+        if case.config.get('compact_fit_candidates', False):
+            # Preserve JSON diagnostics and any hard links held by the published tracks.
+            for h in case.hands:
+                for folder in ('mild', 'selected', 'outward', 'before_mcp_angle_guard'):
+                    (study/g/folder/(h+'.npz')).unlink(missing_ok=True)
 if __name__=='__main__':
     from phase_record import record
     with record(sys.argv[1],'solver_'+sys.argv[2]):main()

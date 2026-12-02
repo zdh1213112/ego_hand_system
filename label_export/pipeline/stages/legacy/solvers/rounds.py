@@ -229,7 +229,7 @@ def apply_mounts(fit, z):
     fit.kin = CompactHand(fit.model, fit.tensor(z["betas"]), fit.axes, z)
     fit.cuff = fit.tensor(z["cuff_pivot_camera0_canonical_m"]) * 1000
 
-def run(group, hand, branch, *, folder=None, seed_path=None, fit=None):
+def run(group, hand, branch, *, folder=None, seed_path=None, fit=None, compact=False):
     folder = ROOT / group if folder is None else folder
     fit = Fit(group, hand, bounds_folder=folder / (branch + "_config")) if fit is None else fit
     source = track(group, hand, "C") if seed_path is None else seed_path
@@ -263,6 +263,7 @@ def run(group, hand, branch, *, folder=None, seed_path=None, fit=None):
         strict, _ = fit.solve(indices, weight)
         q, ii, relaxed = fit.run("relaxed", weight, indices, prior_q=strict)
         fit.store(
-            name, q, ii, relaxed, weight, source=source, destination=dst, mounts=values
+            name, q, ii, relaxed, weight, source=source, destination=dst, mounts=values,
+            compressed=not compact or rnd == ROUNDS,
         )
         source = dst

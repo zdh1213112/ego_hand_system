@@ -217,5 +217,6 @@ def run(group, hand, *, study=HERE):
         source=src,
         destination=dest / (hand + ".npz"),
         mounts=dict(approved_for_training=np.array(False)),
+        compressed=not case.config.get("compact_fit_candidates", False),
     )
     print("refined", protected_count, flush=True)

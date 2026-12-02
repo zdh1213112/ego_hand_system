@@ -19,6 +19,11 @@ def source_track(group, hand):
 def build(group, hand):
     dest = folder(group)
     dest.mkdir(exist_ok=True)
+    compact = case.config.get("compact_fit_candidates", False)
+    final = source_track(group, hand)
+    if compact and final.is_file():
+        discard_seeds(dest, hand)
+        return
     fit = Fit(group, hand, bounds_folder=dest / "bounds")
     c = dest / "C" / (hand + ".npz")
     weight = WEIGHTS[hand]
@@ -26,5 +31,14 @@ def build(group, hand):
         ii = np.arange(len(fit.ts))
         strict, _ = fit.solve(ii, weight)
         q, ii, relaxed = fit.run("relaxed", weight, ii, prior_q=strict)
-        fit.store("C", q, ii, relaxed, weight, destination=c)
-    run(group, hand, "wide", folder=dest, seed_path=c, fit=fit)
+        fit.store("C", q, ii, relaxed, weight, destination=c, compressed=not compact)
+    run(group, hand, "wide", folder=dest, seed_path=c, fit=fit, compact=compact)
+    if compact:
+        discard_seeds(dest, hand)
+
+
+def discard_seeds(folder, hand):
+    # Each calibration round needs the original C seed and the preceding round.
+    # wide3 was atomically published before these private checkpoints can go.
+    for stage in ("C", "wide1", "wide2"):
+        (folder / stage / (hand + ".npz")).unlink(missing_ok=True)

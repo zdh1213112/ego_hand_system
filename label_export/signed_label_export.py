@@ -28,14 +28,16 @@ def run(args, profile, resolve_sources):
         raise ValueError("sdk_and_optics does not accept --wilor-observations")
     from recordings.export_selection import options as selection_options
     export_options = selection_options(profile)
-    parallel_fit = profile.get("parallel_hand_camera_fit", False)
-    if type(parallel_fit) is not bool:
-        raise ValueError("parallel_hand_camera_fit must be boolean")
-    if parallel_fit:
-        export_options["parallel_hand_camera_fit"] = True
+    fit_options = {"parallel_hand_camera_fit", "compact_fit_candidates"}
+    for name in sorted(fit_options):
+        enabled = profile.get(name, False)
+        if type(enabled) is not bool:
+            raise ValueError(f"{name} must be boolean")
+        if enabled:
+            export_options[name] = True
     cfg = profile["label_pipeline"]
     if (
-        set(profile) - set(gate.OPTIONS) - set(wrist_stability.OPTIONS) - {"parallel_hand_camera_fit", "export_frame_selection", "step12_stratified_check", mcp_auto_select.OPTION, "single_hand_pipeline", "mcp_out_mode", "sync_mode", "deterministic_contour", "fast_exact_pipeline", "fast_exact", "batched_window_fit", "batched_fit", "pose_prior", "prior_weight"} != {"schema_version", "label_pipeline"}
+        set(profile) - set(gate.OPTIONS) - set(wrist_stability.OPTIONS) - fit_options - {"export_frame_selection", "step12_stratified_check", mcp_auto_select.OPTION, "single_hand_pipeline", "mcp_out_mode", "sync_mode", "deterministic_contour", "fast_exact_pipeline", "fast_exact", "batched_window_fit", "batched_fit", "pose_prior", "prior_weight"} != {"schema_version", "label_pipeline"}
         or ("deterministic_contour" in profile and type(profile["deterministic_contour"]) is not bool)
         or profile["schema_version"] != 1
         or not isinstance(cfg, dict)
