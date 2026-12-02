@@ -15,6 +15,8 @@ PIPE = REPO / "label_export/pipeline"
 
 
 def run(args, profile, resolve_sources):
+    # Annotations can be edited without changing the settings checked on resume.
+    profile = {key: value for key, value in profile.items() if key != "_comments"}
     from export_ego_nokov_labels import raw_links
     sys.path[:0] = [str(PIPE), str(PIPE.parent)]
     from export_progress import fitting_status, postfit_status, report_activity

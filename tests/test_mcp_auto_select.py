@@ -167,8 +167,23 @@ def test_alert_hard_constraint_durable_provisional_and_holdout_fallback(tmp_path
     assert selection.read(public / "review/mcp_auto_select.json")["replay_count"] == 2
 
 
-def test_zero_first_profile_reaches_the_public_fit(tmp_path, monkeypatch):
+@pytest.mark.parametrize("use_main_profile", [False, True])
+def test_zero_first_profile_reaches_the_public_fit(tmp_path, monkeypatch, use_main_profile):
     profile = ROOT / "label_export/configs/native_nokov_v4_0mm_first.json"
+    if use_main_profile:
+        config = json.loads((profile.parent / "native_nokov_v4.json").read_text())
+        assert config[selection.POLICY_OPTION] == selection.LEGACY
+        config[selection.POLICY_OPTION] = selection.ZERO_FIRST
+        for key in ("contour_mask_archive", "dense_mask_inputs"):
+            assert config["fast_exact"][key] is False
+            config["fast_exact"][key] = True
+        for key in ("parallel_hand_camera_fit", "compact_fit_candidates", "review_media_on_demand"):
+            assert config[key] is False
+            config[key] = True
+        for key in ("single_hand_config", "marker_placement", "seed_alignment"):
+            config["label_pipeline"][key] = str(profile.parent / config["label_pipeline"][key])
+        profile = tmp_path / "native_nokov_v4.json"
+        profile.write_text(json.dumps(config))
     output = tmp_path / "export"
 
     def pretend(command, **kwargs):
@@ -186,6 +201,11 @@ def test_zero_first_profile_reaches_the_public_fit(tmp_path, monkeypatch):
         public_cli(monkeypatch, paired(tmp_path, ["left", "right"]), output,
                    "--optimization-config", profile)
     expected = {"left": 0.0, "right": 0.0}
+    if use_main_profile:
+        settings = selection.read(output / "settings.json")
+        assert "_comments" not in settings["optimization_config_content"]
+        assert all(settings["fast_exact"][key] for key in ("contour_mask_archive", "dense_mask_inputs"))
+        assert all(settings[key] for key in ("parallel_hand_camera_fit", "compact_fit_candidates", "review_media_on_demand"))
     assert selection.read(output / "recording.json")["parameters"]["mcp_out_mm"] == expected
     proof = selection.read(output / "optimized/review/mcp_auto_select.json")
     assert proof["policy"] == selection.ZERO_FIRST

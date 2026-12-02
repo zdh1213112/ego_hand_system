@@ -4,7 +4,7 @@
 
 ## 启动生产导出
 
-在仓库根目录运行。日常使用随库的 v4 生产配方，直接传给 `--optimization-config` 即可，无需编辑 JSON。省略该参数会运行历史原生基线。[生产配方](configs/native_nokov_v4.json) · [导出入口](export.sh)
+在仓库根目录运行，通过 `--optimization-config` 指定 v4 生产配方。省略该参数会运行历史原生基线。[生产配方](configs/native_nokov_v4.json) · [导出入口](export.sh)
 
 **已配对录制**的目录内应各有一个 `EGO*/part0001/` 和 `session*/nokov/`。
 
@@ -14,6 +14,14 @@ bash label_export/export.sh \
   --optimization-config label_export/configs/native_nokov_v4.json \
   --output /path/to/output
 ```
+
+五项提速和 MCP 策略都在同一份生产配方里。文件中的 `_comments` 是中文说明，实际开关在它外面。按需要修改以下值，导出命令相同。
+
+- **日常默认**　保留五项提速为 `false`，MCP 策略为 `"legacy"`。
+- **启用验收过的五项提速**　保持 `fast_exact_pipeline` 为 `true`，把 `fast_exact` 内的 `contour_mask_archive`、`dense_mask_inputs` 和顶层的 `parallel_hand_camera_fit`、`compact_fit_candidates`、`review_media_on_demand` 都设为 `true`。两次 900 帧窗口验收使用的是 `"legacy"`。
+- **MCP 优先 0 mm**　保持 `mcp_auto_select_on_alert` 为 `true`，将 `mcp_auto_select_policy` 从 `"legacy"` 改成 `"0mm_first"`。两只手都会从 0 mm 开始，报警时再比较其他候选档位。该策略可独立于提速开关设置。
+
+改完可先在命令末尾加 `--dry-run` 检查输入和配置。实际使用新设置导出时，请指定新的输出目录。
 
 这条命令每 2 秒在终端同一行刷新步骤、当前环节和已用时间，普通日志保留在上方。标定扫描、腕带分批拟合和掌指约束拟合会显示当前子任务的完成量与百分比，例如 `约束拟合 108/246 姿态（44%）`。逐曝光写标签时显示已写份数，其余环节按实际记录显示。查看已经在跑的导出，可以在另一终端运行以下命令，每 3 秒刷新一次。
 

@@ -14,7 +14,24 @@
     "overrides": {}
   },
   "deterministic_contour": true,
+  "_comments": {
+    "fast_exact_pipeline": "无损提速总开关。使用下面两项掩码优化时保持 true。",
+    "fast_exact.contour_mask_archive": "第 4 步归档原分辨率轮廓掩码，选帧时直接读取。",
+    "fast_exact.dense_mask_inputs": "第 4 步稠密拟合时复用掩码和相机输入。",
+    "parallel_hand_camera_fit": "第 7、8 步允许并行拟合左右手；第 7 步允许按机位并行读取光学观测。",
+    "compact_fit_candidates": "第 7、8 步用免压缩格式写入中间候选轨迹，用完后清理。",
+    "review_media_on_demand": "按需生成复核媒体。导出后运行 python label_export/render_review_media.py <导出目录> 可生成复核视频和图板。",
+    "mcp_auto_select_on_alert": "出现质量报警时自动比较 MCP 档位。使用 0mm_first 时请保持 true。",
+    "mcp_auto_select_policy": "legacy 从左手 1.5 mm、右手 3 mm 开始；0mm_first 从双手 0 mm 开始。报警复核后可能选用其他档位。"
+  },
   "fast_exact_pipeline": true,
+  "fast_exact": {
+    "contour_mask_archive": false,
+    "dense_mask_inputs": false
+  },
+  "parallel_hand_camera_fit": false,
+  "compact_fit_candidates": false,
+  "review_media_on_demand": false,
   "batched_window_fit": true,
   "batched_fit": {
     "odd_even_windows": false,
@@ -31,5 +48,6 @@
   "single_hand_pipeline": "unified_v4",
   "step4_robust_recovery": true,
   "wrist_reference_geometry_guard": true,
-  "mcp_auto_select_on_alert": true
+  "mcp_auto_select_on_alert": true,
+  "mcp_auto_select_policy": "legacy"
 }
